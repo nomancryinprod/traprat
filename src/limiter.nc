@@ -13,6 +13,7 @@ pub struct VisitorLimiter {
     capacity: i64,
     refill_per_sec: i64,
     max_visitors: i64,
+    next_evict: i64,
 }
 
 pub struct LimiterDecision {
@@ -46,6 +47,7 @@ pub fn limiter_new(capacity: i64, refill_per_sec: i64, max_visitors: i64) -> Vis
         capacity: cap,
         refill_per_sec: rate,
         max_visitors: max_v,
+        next_evict: 0,
     }
 }
 
@@ -79,6 +81,7 @@ pub fn limiter_check(state: VisitorLimiter, visitor_key: str, now_ms: i64) -> Li
             capacity: state.capacity,
             refill_per_sec: state.refill_per_sec,
             max_visitors: state.max_visitors,
+            next_evict: state.next_evict,
         }
         return LimiterDecision {
             state: next_state,
@@ -89,22 +92,17 @@ pub fn limiter_check(state: VisitorLimiter, visitor_key: str, now_ms: i64) -> Li
         }
     }
 
-    // New visitor: evict oldest slot if table reached max_visitors.
+    // New visitor: O(1) circular ring-buffer eviction when full.
     let fresh = token_bucket_new(state.capacity, state.refill_per_sec, now_ms)
     let res = token_bucket_consume(fresh, now_ms, 1)
+    let mut evict_idx = state.next_evict
     if keys.len() >= state.max_visitors {
-        let mut new_keys: vec[str] = vec[str]()
-        let mut new_buckets: vec[TokenBucket] = vec[TokenBucket]()
-        let mut k = 1
-        while k < keys.len() {
-            new_keys.push(keys[k])
-            new_buckets.push(buckets[k])
-            k = k + 1
+        if evict_idx < 0 || evict_idx >= keys.len() {
+            evict_idx = 0
         }
-        new_keys.push(visitor_key)
-        new_buckets.push(res.bucket)
-        keys = new_keys
-        buckets = new_buckets
+        keys[evict_idx] = visitor_key
+        buckets[evict_idx] = res.bucket
+        evict_idx = (evict_idx + 1) % state.max_visitors
     } else {
         keys.push(visitor_key)
         buckets.push(res.bucket)
@@ -116,6 +114,7 @@ pub fn limiter_check(state: VisitorLimiter, visitor_key: str, now_ms: i64) -> Li
         capacity: state.capacity,
         refill_per_sec: state.refill_per_sec,
         max_visitors: state.max_visitors,
+        next_evict: evict_idx,
     }
     return LimiterDecision {
         state: next_state,
