@@ -114,3 +114,22 @@ fn test_tui_displays_live_token_burn_telemetry()
     assert(str_contains(frame, "16 KB served"))
     assert(str_contains(frame, "Est. Drain: $0.01"))
 }
+
+@test
+fn test_dump_pages_vary_size_and_secret_prefix()
+    uses []
+{
+    let p1 = build_endless_dump_page("secret-alpha", "trap.local", "api", "api-a.trap.local", "n1", 3, "p0001-aaaaaa")
+    let p2 = build_endless_dump_page("secret-alpha", "trap.local", "api", "api-a.trap.local", "n1", 3, "p0002-bbbbbb")
+    let p1_other = build_endless_dump_page("secret-beta", "trap.local", "api", "api-a.trap.local", "n1", 3, "p0001-aaaaaa")
+
+    // Consecutive pages have organic varying lengths
+    assert(str_len(p1) != str_len(p2))
+    // Same cursor is still 100% deterministic
+    let p1_repeat = build_endless_dump_page("secret-alpha", "trap.local", "api", "api-a.trap.local", "n1", 3, "p0001-aaaaaa")
+    assert(str_eq(p1, p1_repeat))
+    // Different secrets no longer share hardcoded kfl-evt- / kfl_enc_v2_ signatures
+    assert(!str_contains(p1, "kfl-evt-"))
+    assert(!str_contains(p1_other, "kfl-evt-"))
+    assert(!str_eq(p1, p1_other))
+}
