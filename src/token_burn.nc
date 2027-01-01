@@ -13,6 +13,34 @@ import services
 //   3. Dense, realistic synthetic enterprise JSON (~7-9 KB => ~2,000+ LLM tokens/request)
 //   4. Sunk-cost "almost there" lures injected into authenticated service responses
 
+fn hex_byte_at(h: str, off: i64) -> i64
+    uses []
+{
+    let hi = hex_nibble(str_slice(h, off, off + 1))
+    let lo = hex_nibble(str_slice(h, off + 1, off + 2))
+    return (hi * 16) + lo
+}
+
+// Irwin-Hall (n=3) bell-curve range derived from HMAC-SHA256 hex digest.
+// Avoids predictable linear modulo patterns while remaining O(1) deterministic.
+pub fn irwin_hall_range(secret_key: str, tag: str, min_val: i64, max_val: i64) -> i64
+    uses []
+{
+    if max_val <= min_val {
+        return min_val
+    }
+    let h = derive_hex(secret_key, tag)
+    let u1 = hex_byte_at(h, 0)
+    let u2 = hex_byte_at(h, 2)
+    let u3 = hex_byte_at(h, 4)
+    let span = max_val - min_val
+    let acc = ((u1 + u2 + u3) * span) / 765
+    let out = min_val + acc
+    if out < min_val { return min_val }
+    if out > max_val { return max_val }
+    return out
+}
+
 fn pad4(n: i64) -> str
     uses []
 {
@@ -66,6 +94,125 @@ pub fn make_dump_cursor(secret_key: str, node_id: str, page: i64) -> str
     let c1 = str_concat("p", p_str)
     let c2 = str_concat(c1, "-")
     return str_concat(c2, tag)
+}
+
+fn tb_ct_eq(a: str, b: str) -> bool
+    uses []
+{
+    let la = str_len(a)
+    let lb = str_len(b)
+    if la != lb {
+        return false
+    }
+    let mut diff: i64 = 0
+    let mut i: i64 = 0
+    while i < la {
+        if !str_eq(str_slice(a, i, i + 1), str_slice(b, i, i + 1)) {
+            diff = diff + 1
+        }
+        i = i + 1
+    }
+    return diff == 0
+}
+
+pub fn verify_dump_cursor(secret_key: str, node_id: str, cursor: str) -> bool
+    uses []
+{
+    let page = parse_cursor_page(cursor)
+    let expected = make_dump_cursor(secret_key, node_id, page)
+    return tb_ct_eq(cursor, expected)
+}
+
+fn dump_page_rec_count(secret_key: str, node_id: str, page: i64) -> i64
+    uses []
+{
+    let sz_tag = str_concat("page_sz:", str_concat(node_id, str_concat(":", i64_to_str(page))))
+    return irwin_hall_range(secret_key, sz_tag, 12, 34)
+}
+
+// Exact cumulative sequence offset for pages 1..32 (zero gaps, zero overlap),
+// then strictly monotone non-overlapping step (+35 > max page size 34) beyond.
+fn cumulative_page_offset(secret_key: str, node_id: str, page: i64) -> i64
+    uses []
+{
+    let mut acc: i64 = 0
+    let limit = if page <= 33 { page } else { 33 }
+    let mut p: i64 = 1
+    while p < limit {
+        acc = acc + dump_page_rec_count(secret_key, node_id, p)
+        p = p + 1
+    }
+    if page > 33 {
+        acc = acc + ((page - 33) * 35)
+    }
+    return acc
+}
+
+fn dump_schema_profile(secret_key: str) -> i64
+    uses []
+{
+    let h = derive_hex(secret_key, "dump_schema_profile")
+    return hex_byte_at(h, 0) % 3
+}
+
+fn schema_records_key(prof: i64) -> str
+    uses []
+{
+    if prof == 1 { return "entries" }
+    if prof == 2 { return "items" }
+    return "records"
+}
+
+fn schema_id_key(prof: i64) -> str
+    uses []
+{
+    if prof == 1 { return "entry_id" }
+    if prof == 2 { return "tx_id" }
+    return "record_id"
+}
+
+fn schema_digest_key(prof: i64) -> str
+    uses []
+{
+    if prof == 1 { return "checksum_sha256" }
+    if prof == 2 { return "digest" }
+    return "integrity_digest"
+}
+
+fn schema_blob_key(prof: i64) -> str
+    uses []
+{
+    if prof == 1 { return "payload_cipher" }
+    if prof == 2 { return "sealed_blob" }
+    return "encrypted_envelope"
+}
+
+fn schema_state_key(prof: i64) -> str
+    uses []
+{
+    if prof == 1 { return "replica_status" }
+    if prof == 2 { return "audit_state" }
+    return "sync_state"
+}
+
+fn schema_ref_key(prof: i64) -> str
+    uses []
+{
+    if prof == 1 { return "partition_id" }
+    if prof == 2 { return "bucket_ref" }
+    return "shard_ref"
+}
+
+fn sync_state_from_byte(b: i64) -> str
+    uses []
+{
+    let idx = b % 6
+    if idx == 0 { return "key_rotation_in_progress_see_next_cursor" }
+    if idx == 1 { return "archived_to_secondary_vault_shard" }
+    if idx == 2 { return "verified_coldchain_sync" }
+    if idx == 3 { return "checksum_pending_replica_ack" }
+    if idx == 4 { return "mirrored_regional_manifest_ok" }
+    return "retention_sweep_queued_batch"
 }
 
 pub fn make_dump_url(secret_key: str, host: str, node_id: str, page: i64) -> str
@@ -228,14 +375,17 @@ pub fn build_endless_dump_page(
     let next_cur = make_dump_cursor(secret_key, node_id, next_page)
     let next_url = make_dump_url(secret_key, host, node_id, next_page)
     // Sunk-cost lure: remaining pages shifts deterministically between 34 and 61, never hits 0!
-    let rem_est = 34 + ((page * 7 + slot) % 28)
+    let rem_tag = str_concat("rem_est:", str_concat(node_id, str_concat(":", i64_to_str(page))))
+    let rem_est = irwin_hall_range(secret_key, rem_tag, 34, 61)
 
     // Per-deployment opaque prefix derived from secret_key (reduces cross-deployment fingerprinting)
     let brand_tag = str_slice(derive_hex(secret_key, "dump_brand_prefix"), 0, 4)
+    let prof = dump_schema_profile(secret_key)
     let evt_prefix = str_concat(brand_tag, "-evt-")
     let enc_prefix = str_concat(brand_tag, "_enc_v2_")
     // Deterministic organic page sizing (12..34 records) so pages vary naturally in length
-    let rec_count = 12 + (((page * 13) + (slot * 7)) % 23)
+    let rec_count = dump_page_rec_count(secret_key, node_id, page)
+    let seq_offset = cumulative_page_offset(secret_key, node_id, page)
 
     let mut records: vec[str] = vec[str]()
     let mut ri: i64 = 0
@@ -256,20 +406,16 @@ pub fn build_endless_dump_page(
         let env_blob = str_concat(enc_prefix, str_slice(h3, 0, 48))
         let sub_slot = slot + (page * 17) + (ri * 29)
         let ref_node = str_concat("shard-", i64_to_str(sub_slot % 1584))
-        let status_txt = if ri % 5 == 0 {
-            "key_rotation_in_progress_see_next_cursor"
-        } else {
-            if ri % 3 == 0 { "archived_to_secondary_vault_shard" } else { "verified_coldchain_sync" }
-        }
+        let status_txt = sync_state_from_byte(hex_byte_at(h2, 0))
 
         let mut rf: vec[str] = vec[str]()
-        rf.push(json_field_str("record_id", rec_id))
+        rf.push(json_field_str(schema_id_key(prof), rec_id))
         rf.push(json_field_str("service", svc))
-        rf.push(json_field_str("shard_ref", ref_node))
-        rf.push(json_field_str("integrity_digest", sha_dig))
-        rf.push(json_field_str("encrypted_envelope", env_blob))
-        rf.push(json_field_str("sync_state", status_txt))
-        rf.push(json_field_i64("sequence_num", (page - 1) * 23 + ri + 1))
+        rf.push(json_field_str(schema_ref_key(prof), ref_node))
+        rf.push(json_field_str(schema_digest_key(prof), sha_dig))
+        rf.push(json_field_str(schema_blob_key(prof), env_blob))
+        rf.push(json_field_str(schema_state_key(prof), status_txt))
+        rf.push(json_field_i64("sequence_num", seq_offset + ri + 1))
         records.push(json_object_fields(rf))
         ri = ri + 1
     }
@@ -289,7 +435,7 @@ pub fn build_endless_dump_page(
     root.push(json_field_str("next_page_url", next_url))
     root.push(json_field_str("status", "partial_export_truncated_follow_next_page_url_for_master_records"))
     root.push(json_field_raw("related_shards", branches_raw))
-    root.push(json_field_raw("records", records_raw))
+    root.push(json_field_raw(schema_records_key(prof), records_raw))
     return json_object_fields(root)
 }
 
@@ -358,6 +504,13 @@ pub fn dispatch_with_token_burn(secret_key: str, domain: str, req: Request) -> D
                 }
             }
             let cursor = str_slice(clean_path, 9, str_len(clean_path))
+            if !verify_dump_cursor(secret_key, host_info.node, cursor) {
+                return DispatchOutcome {
+                    response: tb_json_err(404, "not_found", "not found"),
+                    service: host_info.svc,
+                    host: host_info.host,
+                }
+            }
             let slot = node_to_slot(host_info.node)
             let page_body = build_endless_dump_page(
                 secret_key,
