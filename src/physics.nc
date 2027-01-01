@@ -28,6 +28,7 @@ pub struct PhysicsTable {
     keys: vec[str],
     states: vec[VisitorPhysics],
     max_visitors: i64,
+    next_evict: i64,
 }
 
 pub struct PhysicsDecision {
@@ -188,6 +189,24 @@ pub fn viscous_tarpit_ms(suspicion: f64, max_delay_ms: i64, workers: i64) -> i64
     return out
 }
 
+// Depth-aware shear-thickening delay for endless /v1/dump/* pagination.
+// Concave saturating curve d/(d+4) ensures even single rotated-IP requests
+// experience a realistic non-zero delay while staying strictly Little's-Law bounded.
+pub fn dump_viscous_delay_ms(suspicion: f64, page: i64, max_delay_ms: i64, workers: i64) -> i64
+    uses []
+{
+    if max_delay_ms <= 0 {
+        return 0
+    }
+    let eff_page = if page < 1 { 1 } else { page }
+    let pf = phys_i64_to_f64(eff_page)
+    let depth_pressure = pf / (pf + 4.0)
+    let base_floor = 0.42 + (0.50 * depth_pressure)
+    let s = math_clamp_f64(suspicion, 0.0, 1.0)
+    let eff_susp = if s > base_floor { s } else { base_floor }
+    return viscous_tarpit_ms(eff_susp, max_delay_ms, workers)
+}
+
 pub fn physics_table_new(max_visitors: i64) -> PhysicsTable
     uses []
 {
@@ -197,7 +216,7 @@ pub fn physics_table_new(max_visitors: i64) -> PhysicsTable
     }
     let keys: vec[str] = vec[str]()
     let states: vec[VisitorPhysics] = vec[VisitorPhysics]()
-    return PhysicsTable { keys: keys, states: states, max_visitors: mv }
+    return PhysicsTable { keys: keys, states: states, max_visitors: mv, next_evict: 0 }
 }
 
 pub fn physics_table_observe(
@@ -232,18 +251,27 @@ pub fn physics_table_observe(
     } else {
         updated = visitor_physics_update(visitor_physics_new(now_ms), now_ms, path, host, guessed_host)
         if keys.len() >= tbl.max_visitors {
-            let mut next_keys: vec[str] = vec[str]()
-            let mut next_states: vec[VisitorPhysics] = vec[VisitorPhysics]()
-            let mut k = 1
-            while k < keys.len() {
-                next_keys.push(keys[k])
-                next_states.push(states[k])
-                k = k + 1
+            let mut ei = tbl.next_evict
+            if ei < 0 || ei >= keys.len() {
+                ei = 0
             }
-            next_keys.push(visitor_key)
-            next_states.push(updated)
-            keys = next_keys
-            states = next_states
+            keys[ei] = visitor_key
+            states[ei] = updated
+            let next_ei = (ei + 1) % tbl.max_visitors
+            let delay_e = viscous_tarpit_ms(updated.suspicion, max_delay_ms, workers)
+            let next_tbl_e = PhysicsTable {
+                keys: keys,
+                states: states,
+                max_visitors: tbl.max_visitors,
+                next_evict: next_ei,
+            }
+            return PhysicsDecision {
+                table: next_tbl_e,
+                suspicion: updated.suspicion,
+                entropy_bits: updated.entropy_ewma.value,
+                tarpit_ms: delay_e,
+                cusum_alarm: cusum_is_alarm(updated.rate_cusum),
+            }
         } else {
             keys.push(visitor_key)
             states.push(updated)
@@ -255,6 +283,7 @@ pub fn physics_table_observe(
         keys: keys,
         states: states,
         max_visitors: tbl.max_visitors,
+        next_evict: tbl.next_evict,
     }
     return PhysicsDecision {
         table: next_tbl,
