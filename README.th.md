@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/media/traprat_logo_y2k.jpg" alt="TRAPRAT — Honeypot เขาวงกตเผา Token" width="760" />
+</p>
+
 # Traprat
 
 [English](README.md) | **ภาษาไทย**
