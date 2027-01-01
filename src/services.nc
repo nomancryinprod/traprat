@@ -29,7 +29,8 @@ pub fn apply_security_headers(resp: Response) -> Response
     let r2 = with_header(r1, "X-Frame-Options", "DENY")
     let r3 = with_header(r2, "Referrer-Policy", "no-referrer")
     let r4 = with_header(r3, "Content-Security-Policy", "default-src 'none'")
-    return with_header(r4, "Cache-Control", "no-store")
+    let r5 = with_header(r4, "Cache-Control", "no-store")
+    return with_header(r5, "X-Robots-Tag", "noindex, nofollow, noarchive")
 }
 
 fn json_ok(body: str) -> Response
@@ -150,7 +151,9 @@ fn render_edi_status_json(secret_key: str, domain: str) -> str
     let aud_url = https_url(hop.host, "/v1/audit/events")
     let dbg_url = https_url(hop.host, "/v1/debug/last-error")
     let mut fields: vec[str] = vec[str]()
-    fields.push(json_field_str("service", "kestrel-edi-edge"))
+    let edge_tag = str_slice(derive_hex(secret_key, "edge_svc_label"), 0, 4)
+    let edge_lbl = str_concat("edge-", str_concat(edge_tag, "-edi"))
+    fields.push(json_field_str("service", edge_lbl))
     fields.push(json_field_str("status", "degraded"))
     fields.push(json_field_str("region", hop.region))
     fields.push(json_field_str("upstream_host", hop.host))
@@ -204,6 +207,16 @@ fn render_deploy_notes(secret_key: str, domain: str) -> str
     return out
 }
 
+fn realistic_404_for_path(path: str) -> Response
+    uses []
+{
+    if str_starts_with(path, "/api/") || str_starts_with(path, "/v1/") || str_ends_with(path, ".json") {
+        return json_err(404, "not_found", "not found")
+    }
+    let body = "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>404 Not Found</title></head><body><h1>404 Not Found</h1><p>The requested resource was not found on this server.</p></body></html>\n"
+    return apply_security_headers(respond(404, "text/html; charset=utf-8", body))
+}
+
 fn handle_landing(secret_key: str, domain: str, method: str, path: str) -> Response
     uses []
 {
@@ -221,7 +234,7 @@ fn handle_landing(secret_key: str, domain: str, method: str, path: str) -> Respo
         return apply_security_headers(e2)
     }
     if hit.status != 200 {
-        return json_err(404, "not_found", "not found")
+        return realistic_404_for_path(path)
     }
     if str_eq(hit.handler_id, "home") {
         let html = render_landing_html(secret_key, domain)
