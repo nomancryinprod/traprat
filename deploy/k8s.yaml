@@ -1,0 +1,116 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: traprat-secret
+  labels:
+    app: traprat
+type: Opaque
+stringData:
+  # Replace with a CSPRNG token before applying (example: openssl rand -hex 24)
+  admin-token: "REPLACE_WITH_CSPRNG_TOKEN"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traprat
+  labels:
+    app: traprat
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: traprat
+  template:
+    metadata:
+      labels:
+        app: traprat
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: traprat
+          image: ghcr.io/nomancryinprod/traprat:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8088
+          env:
+            - name: TRAPRAT_HOST
+              value: "0.0.0.0"
+            - name: TRAPRAT_PORT
+              value: "8088"
+            - name: TRAPRAT_DOMAIN
+              value: "trap.example.invalid"
+            - name: TRAPRAT_SECRET_FILE
+              value: "/var/lib/traprat/traprat.secret"
+            - name: TRAPRAT_EVENTS_FILE
+              value: "/var/lib/traprat/events.jsonl"
+            - name: TRAPRAT_MAX_EVENTS_BYTES
+              value: "52428800"
+            - name: TRAPRAT_HEALTH_ENABLED
+              value: "1"
+            - name: TRAPRAT_TRUST_XFF
+              value: "1"
+            - name: TRAPRAT_WORKERS
+              value: "8"
+            - name: TRAPRAT_MAX_CONNECTIONS
+              value: "1024"
+            - name: TRAPRAT_MAX_VISITORS
+              value: "512"
+            - name: TRAPRAT_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: traprat-secret
+                  key: admin-token
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 16Mi
+            limits:
+              cpu: 250m
+              memory: 64Mi
+          livenessProbe:
+            httpGet:
+              path: /__traprat/healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /__traprat/healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/traprat
+      volumes:
+        - name: state
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: traprat
+  labels:
+    app: traprat
+spec:
+  type: ClusterIP
+  selector:
+    app: traprat
+  ports:
+    - name: http
+      port: 8088
+      targetPort: http
