@@ -8,6 +8,7 @@ Type=simple
 DynamicUser=yes
 StateDirectory=traprat
 StateDirectoryMode=0700
+UMask=0077
 WorkingDirectory=/var/lib/traprat
 
 Environment=TRAPRAT_HOST=127.0.0.1
@@ -15,6 +16,7 @@ Environment=TRAPRAT_PORT=8088
 Environment=TRAPRAT_DOMAIN=kestrelfreight.localhost
 Environment=TRAPRAT_SECRET_FILE=/var/lib/traprat/traprat.secret
 Environment=TRAPRAT_EVENTS_FILE=/var/lib/traprat/events.jsonl
+Environment=TRAPRAT_MAX_EVENTS_BYTES=52428800
 Environment=TRAPRAT_RATE_BURST=30
 Environment=TRAPRAT_RATE_PER_SEC=10
 Environment=TRAPRAT_MAX_TARPIT_MS=200
