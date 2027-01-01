@@ -133,3 +133,91 @@ fn test_dump_pages_vary_size_and_secret_prefix()
     assert(!str_contains(p1_other, "kfl-evt-"))
     assert(!str_eq(p1, p1_other))
 }
+
+@test
+fn test_dump_cursor_hmac_rejects_forged()
+    uses []
+{
+    let sec = "test-cursor-secret-99"
+    let valid = make_dump_cursor(sec, "node-a", 1)
+    assert(verify_dump_cursor(sec, "node-a", valid))
+    assert(!verify_dump_cursor(sec, "node-b", valid))
+    assert(!verify_dump_cursor(sec, "node-a", "p0001-000000"))
+    assert(!verify_dump_cursor(sec, "node-a", "p9999-abcdef"))
+    assert(!verify_dump_cursor(sec, "node-a", "invalid"))
+}
+
+@test
+fn test_irwin_hall_bounds_and_variation()
+    uses []
+{
+    let sec = "test-ih-secret-42"
+    let mut i: i64 = 1
+    let mut first: i64 = 0
+    let mut varied = false
+    while i <= 24 {
+        let tag = str_concat("page_sz:n1:", i64_to_str(i))
+        let v = irwin_hall_range(sec, tag, 12, 34)
+        assert(v >= 12 && v <= 34)
+        if i == 1 {
+            first = v
+        } else {
+            if v != first {
+                varied = true
+            }
+        }
+        i = i + 1
+    }
+    assert(varied)
+}
+
+@test
+fn test_dump_viscous_delay_bounded_and_nonzero()
+    uses []
+{
+    let d1 = dump_viscous_delay_ms(0.0, 1, 200, 8)
+    let d8 = dump_viscous_delay_ms(0.0, 8, 200, 8)
+    let d50 = dump_viscous_delay_ms(1.0, 50, 200, 8)
+    let d_zero = dump_viscous_delay_ms(1.0, 50, 0, 8)
+    assert(d1 > 0)
+    assert(d8 >= d1)
+    assert(d50 <= 200)
+    assert(d_zero == 0)
+}
+
+@test
+fn test_realistic_404_and_x_robots_tag()
+    uses []
+{
+    let sec = "test-hdr-secret-01"
+    let dom = default_domain()
+    let web404 = dispatch_request(sec, dom, Request {
+        method: untrusted("GET"),
+        path: untrusted("/admin"),
+        query: untrusted(""),
+        headers: vec[RequestHeader](),
+        body: untrusted(""),
+    })
+    let api404 = dispatch_request(sec, dom, Request {
+        method: untrusted("GET"),
+        path: untrusted("/api/v1/users"),
+        query: untrusted(""),
+        headers: vec[RequestHeader](),
+        body: untrusted(""),
+    })
+    assert(web404.response.status == 404)
+    assert(api404.response.status == 404)
+    assert(str_contains(web404.response.body, "<!DOCTYPE html>"))
+    assert(str_contains(api404.response.body, "\"error\""))
+
+    let mut found_xrobots = false
+    let mut i = 0
+    while i < web404.response.headers.len() {
+        let h = web404.response.headers[i]
+        if str_eq(h.name, "X-Robots-Tag") && str_eq(h.value, "noindex, nofollow, noarchive") {
+            found_xrobots = true
+        }
+        i = i + 1
+    }
+    assert(found_xrobots)
+}
