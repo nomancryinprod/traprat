@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/media/traprat_logo_y2k.jpg" alt="TRAPRAT — Endless Fractal Token-Burn Honeypot" width="760" />
+</p>
+
 # Traprat
 
 **English** | [ภาษาไทย](README.th.md)
