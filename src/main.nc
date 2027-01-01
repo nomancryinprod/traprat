@@ -447,6 +447,32 @@ fn main()
         return
     }
 
+    if str_eq(mode, "selftest") {
+        let mut fields: vec[str] = vec[str]()
+        match load_or_create_secret(secret_file) {
+            Ok(secret_key) => {
+                let hop = next_hop_from(secret_key, domain, "landing", "root", "primary")
+                let cur = make_dump_cursor(secret_key, hop.node, 1)
+                let cur_ok = verify_dump_cursor(secret_key, hop.node, cur)
+                let tok_ok = verify_token(secret_key, hop.svc, hop.node, hop.token)
+                let ok_all = cur_ok && tok_ok && (str_len(domain) > 0)
+                fields.push(json_field_str("status", if ok_all { "ok" } else { "error" }))
+                fields.push(json_field_str("mode", "selftest"))
+                fields.push(json_field_str("domain", domain))
+                fields.push(json_field_raw("cursor_hmac_ok", if cur_ok { "true" } else { "false" }))
+                fields.push(json_field_raw("token_hmac_ok", if tok_ok { "true" } else { "false" }))
+                print(json_object_fields(fields))
+            }
+            Err(e) => {
+                fields.push(json_field_str("status", "error"))
+                fields.push(json_field_str("mode", "selftest"))
+                fields.push(json_field_str("error", e))
+                print(json_object_fields(fields))
+            }
+        }
+        return
+    }
+
     if str_eq(mode, "report") {
         match generate_report_from_file(events_file) {
             Ok(out) => print(out),
