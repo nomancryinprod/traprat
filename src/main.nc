@@ -112,11 +112,7 @@ fn derive_visitor_key(secret_key: str, req: Request) -> str
         Some(v) => str_trim(trust(v)),
         None => "unknown",
     }
-    let r1 = str_concat(cid, "|")
-    let r2 = str_concat(r1, xff)
-    let r3 = str_concat(r2, "|")
-    let raw = str_concat(r3, ua)
-    let dom = str_concat("visitor:", raw)
+    let dom = derive_stable_visitor_key_raw(xff, cid, ua)
     let hex = derive_hex(secret_key, dom)
     return str_slice(hex, 0, 16)
 }
@@ -152,7 +148,8 @@ fn handle_http(
     log_lock: chan[i64],
     admin_token: str,
     health_enabled: bool,
-    metrics_lock: chan[IntegrationMetrics]
+    metrics_lock: chan[IntegrationMetrics],
+    max_events_bytes: i64
 ) -> Response
     uses [Clock, FS.Write]
 {
@@ -263,10 +260,16 @@ fn handle_http(
         delay_ms,
         resp_bytes
     )
+    let line_bytes = str_len(line) + 1
     match chan_recv(log_lock) {
-        Some(seq) => {
-            let _ = append_event_jsonl(events_path, line)
-            chan_send(log_lock, seq + 1)
+        Some(logged_bytes) => {
+            if should_append_log(logged_bytes, max_events_bytes) {
+                let _ = append_event_jsonl(events_path, line)
+                chan_send(log_lock, logged_bytes + line_bytes)
+            } else {
+                // Anti-disk-fill cap reached: keep honeypot serving in O(1) RAM.
+                chan_send(log_lock, logged_bytes)
+            }
         }
         None => {
         }
@@ -285,14 +288,15 @@ fn run_server(
     max_tarpit_ms: i64,
     secret_key: str,
     admin_token: str,
-    health_enabled: bool
+    health_enabled: bool,
+    max_events_bytes: i64
 )
-    uses [IO, Clock, FS.Write, Net.Listen]
+    uses [IO, Clock, FS.Read, FS.Write, Net.Listen]
 {
     match httpd_listen(host, port) {
         Ok(server) => {
             let bound_port = httpd_port(server)
-            let workers: i64 = 4
+            let workers: i64 = 8
             print(f"traprat listening on http://{host}:{bound_port} (domain={domain})")
             print(f"secret_file={secret_file} events_file={events_file} burst={rate_burst} rate_per_sec={rate_per_sec} max_tarpit_ms={max_tarpit_ms}")
             let mut cfg = server_config()
@@ -309,13 +313,17 @@ fn run_server(
             chan_send(limiter_lock, limiter_new(rate_burst, rate_per_sec, 512))
             let physics_lock: chan[PhysicsTable] = chan_new(1)
             chan_send(physics_lock, physics_table_new(512))
+            let initial_log_bytes: i64 = match fs_read(events_file) {
+                Ok(existing) => str_len(existing),
+                Err(_) => 0,
+            }
             let log_lock: chan[i64] = chan_new(1)
-            chan_send(log_lock, 0)
+            chan_send(log_lock, initial_log_bytes)
             let metrics_lock: chan[IntegrationMetrics] = chan_new(1)
             chan_send(metrics_lock, metrics_new())
 
             let served = httpd_serve(server, cfg, fn(req: Request) -> Response uses [Clock, FS.Write] {
-                return handle_http(req, secret_key, domain, events_file, max_tarpit_ms, workers, limiter_lock, physics_lock, log_lock, admin_token, health_enabled, metrics_lock)
+                return handle_http(req, secret_key, domain, events_file, max_tarpit_ms, workers, limiter_lock, physics_lock, log_lock, admin_token, health_enabled, metrics_lock, max_events_bytes)
             })
             let _ = httpd_stop(server)
             match served {
@@ -334,6 +342,16 @@ fn main()
     let events_file = env_str_or("TRAPRAT_EVENTS_FILE", "events.jsonl")
     let domain = env_str_or("TRAPRAT_DOMAIN", default_domain())
     let secret_file = env_str_or("TRAPRAT_SECRET_FILE", "traprat.secret")
+
+    if str_eq(mode, "init") {
+        let host = env_str_or("TRAPRAT_HOST", "127.0.0.1")
+        let port = env_i64_or("TRAPRAT_PORT", 8088)
+        let _ = load_or_create_secret(secret_file)
+        let rnd_tok: bytes[32] = csprng_bytes()
+        let admin_tok = crypto_bytes_to_hex(rnd_tok)
+        print(format_init_bundle(domain, host, port, admin_tok, secret_file, events_file))
+        return
+    }
 
     if str_eq(mode, "report") {
         match generate_report_from_file(events_file) {
@@ -390,9 +408,10 @@ fn main()
     let max_tarpit_ms = env_i64_or("TRAPRAT_MAX_TARPIT_MS", 200)
     let admin_token = env_str_or("TRAPRAT_ADMIN_TOKEN", "")
     let health_enabled = env_i64_or("TRAPRAT_HEALTH_ENABLED", 0) != 0
+    let max_events_bytes = env_i64_or("TRAPRAT_MAX_EVENTS_BYTES", 52428800)
 
     match load_or_create_secret(secret_file) {
-        Ok(secret_key) => run_server(host, port, domain, secret_file, events_file, rate_burst, rate_per_sec, max_tarpit_ms, secret_key, admin_token, health_enabled),
+        Ok(secret_key) => run_server(host, port, domain, secret_file, events_file, rate_burst, rate_per_sec, max_tarpit_ms, secret_key, admin_token, health_enabled, max_events_bytes),
         Err(e) => print(str_concat("traprat error: failed to load secret: ", e)),
     }
 }
