@@ -136,14 +136,14 @@ fn cumulative_page_offset(secret_key: str, node_id: str, page: i64) -> i64
     uses []
 {
     let mut acc: i64 = 0
-    let limit = if page <= 33 { page } else { 33 }
+    let limit = if page <= 9 { page } else { 9 }
     let mut p: i64 = 1
     while p < limit {
         acc = acc + dump_page_rec_count(secret_key, node_id, p)
         p = p + 1
     }
-    if page > 33 {
-        acc = acc + ((page - 33) * 35)
+    if page > 9 {
+        acc = acc + ((page - 9) * 35)
     }
     return acc
 }
