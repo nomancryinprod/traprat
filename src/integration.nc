@@ -1,0 +1,319 @@
+mod integration
+
+import http_server
+import http_router
+import json_codec
+
+// Built-in Pure-NC integration layer (zero Python, zero egress, zero Proc/FFI).
+// 1. Optional HTTP endpoints (hidden unless explicitly enabled via env vars):
+//    - GET /__traprat/healthz  (TRAPRAT_HEALTH_ENABLED=1 OR valid Bearer token)
+//    - GET /__traprat/metrics  (Prometheus format; requires TRAPRAT_ADMIN_TOKEN)
+//    - GET /__traprat/summary  (JSON summary; requires TRAPRAT_ADMIN_TOKEN)
+// 2. Built-in CLI exporter (TRAPRAT_MODE=export):
+//    - TRAPRAT_EXPORT_FORMAT=cef | json | webhook
+//    - TRAPRAT_MIN_SUSPICION=<0..100>
+//    - TRAPRAT_MIN_BYTES=<bytes>
+
+pub struct IntegrationMetrics {
+    requests_total: i64,
+    token_burn_bytes_total: i64,
+    rate_limited_total: i64,
+    high_suspicion_total: i64,
+    tarpit_delay_ms_total: i64,
+    dump_requests_total: i64,
+}
+
+pub fn metrics_new() -> IntegrationMetrics
+    uses []
+{
+    return IntegrationMetrics {
+        requests_total: 0,
+        token_burn_bytes_total: 0,
+        rate_limited_total: 0,
+        high_suspicion_total: 0,
+        tarpit_delay_ms_total: 0,
+        dump_requests_total: 0,
+    }
+}
+
+pub fn metrics_record(
+    m: IntegrationMetrics,
+    status: i64,
+    bytes_out: i64,
+    suspicion_pct: i64,
+    tarpit_ms: i64,
+    is_dump: bool
+) -> IntegrationMetrics
+    uses []
+{
+    let safe_bytes = if bytes_out < 0 { 0 } else { bytes_out }
+    let safe_delay = if tarpit_ms < 0 { 0 } else { tarpit_ms }
+    let rl_inc = if status == 429 { 1 } else { 0 }
+    let susp_inc = if suspicion_pct >= 70 { 1 } else { 0 }
+    let dump_inc = if is_dump { 1 } else { 0 }
+    return IntegrationMetrics {
+        requests_total: m.requests_total + 1,
+        token_burn_bytes_total: m.token_burn_bytes_total + safe_bytes,
+        rate_limited_total: m.rate_limited_total + rl_inc,
+        high_suspicion_total: m.high_suspicion_total + susp_inc,
+        tarpit_delay_ms_total: m.tarpit_delay_ms_total + safe_delay,
+        dump_requests_total: m.dump_requests_total + dump_inc,
+    }
+}
+
+pub fn estimated_tokens(bytes_out: i64) -> i64
+    uses []
+{
+    if bytes_out <= 0 {
+        return 0
+    }
+    return bytes_out / 4
+}
+
+pub fn check_bearer_auth(auth_header: str, admin_token: str) -> bool
+    uses []
+{
+    let tok = str_trim(admin_token)
+    if str_len(tok) == 0 {
+        return false
+    }
+    let h = str_trim(auth_header)
+    let prefix = "Bearer "
+    if !str_starts_with(h, prefix) {
+        return false
+    }
+    let supplied = str_trim(str_slice(h, str_len(prefix), str_len(h)))
+    return str_eq(supplied, tok)
+}
+
+pub fn request_has_admin_auth(req: Request, admin_token: str) -> bool
+    uses []
+{
+    if str_len(str_trim(admin_token)) == 0 {
+        return false
+    }
+    match request_header(req, "authorization") {
+        Some(v) => return check_bearer_auth(trust(v), admin_token),
+        None => return false,
+    }
+}
+
+pub fn format_prometheus_metrics(m: IntegrationMetrics, domain: str) -> str
+    uses []
+{
+    let est_tok = estimated_tokens(m.token_burn_bytes_total)
+    let mut out = ""
+    out = str_concat(out, "# HELP traprat_requests_total Total HTTP requests observed by Traprat.\n")
+    out = str_concat(out, "# TYPE traprat_requests_total counter\n")
+    out = str_concat(out, f"traprat_requests_total{{domain=\"{domain}\"}} {m.requests_total}\n")
+
+    out = str_concat(out, "# HELP traprat_token_burn_bytes_total Total response bytes served into the honeypot maze.\n")
+    out = str_concat(out, "# TYPE traprat_token_burn_bytes_total counter\n")
+    out = str_concat(out, f"traprat_token_burn_bytes_total{{domain=\"{domain}\"}} {m.token_burn_bytes_total}\n")
+
+    out = str_concat(out, "# HELP traprat_estimated_tokens_burned_total Estimated AI input tokens burned (~bytes/4).\n")
+    out = str_concat(out, "# TYPE traprat_estimated_tokens_burned_total counter\n")
+    out = str_concat(out, f"traprat_estimated_tokens_burned_total{{domain=\"{domain}\"}} {est_tok}\n")
+
+    out = str_concat(out, "# HELP traprat_dump_requests_total Requests hitting endless /v1/dump/* pages.\n")
+    out = str_concat(out, "# TYPE traprat_dump_requests_total counter\n")
+    out = str_concat(out, f"traprat_dump_requests_total{{domain=\"{domain}\"}} {m.dump_requests_total}\n")
+
+    out = str_concat(out, "# HELP traprat_rate_limited_total Requests throttled with HTTP 429.\n")
+    out = str_concat(out, "# TYPE traprat_rate_limited_total counter\n")
+    out = str_concat(out, f"traprat_rate_limited_total{{domain=\"{domain}\"}} {m.rate_limited_total}\n")
+
+    out = str_concat(out, "# HELP traprat_high_suspicion_events_total Events with suspicion_pct >= 70.\n")
+    out = str_concat(out, "# TYPE traprat_high_suspicion_events_total counter\n")
+    out = str_concat(out, f"traprat_high_suspicion_events_total{{domain=\"{domain}\"}} {m.high_suspicion_total}\n")
+
+    out = str_concat(out, "# HELP traprat_tarpit_delay_ms_total Cumulative viscous tarpit delay applied (ms).\n")
+    out = str_concat(out, "# TYPE traprat_tarpit_delay_ms_total counter\n")
+    out = str_concat(out, f"traprat_tarpit_delay_ms_total{{domain=\"{domain}\"}} {m.tarpit_delay_ms_total}\n")
+    return out
+}
+
+pub fn format_summary_json(m: IntegrationMetrics, domain: str, ts_utc: str) -> str
+    uses []
+{
+    let est_tok = estimated_tokens(m.token_burn_bytes_total)
+    let mut fields: vec[str] = vec[str]()
+    fields.push(json_field_str("status", "ok"))
+    fields.push(json_field_str("service", "traprat"))
+    fields.push(json_field_str("domain", domain))
+    fields.push(json_field_str("ts", ts_utc))
+    fields.push(json_field_i64("requests_total", m.requests_total))
+    fields.push(json_field_i64("token_burn_bytes_total", m.token_burn_bytes_total))
+    fields.push(json_field_i64("estimated_tokens_burned_total", est_tok))
+    fields.push(json_field_i64("dump_requests_total", m.dump_requests_total))
+    fields.push(json_field_i64("rate_limited_total", m.rate_limited_total))
+    fields.push(json_field_i64("high_suspicion_events_total", m.high_suspicion_total))
+    fields.push(json_field_i64("tarpit_delay_ms_total", m.tarpit_delay_ms_total))
+    return json_object_fields(fields)
+}
+
+pub fn try_handle_integration(
+    method: str,
+    raw_path: str,
+    req: Request,
+    admin_token: str,
+    health_enabled: bool,
+    metrics: IntegrationMetrics,
+    domain: str,
+    ts_utc: str
+) -> opt[Response]
+    uses []
+{
+    if !str_eq(method, "GET") {
+        return None
+    }
+    let path = normalize_route_path(raw_path)
+    let is_health = str_eq(path, "/__traprat/healthz")
+    let is_metrics = str_eq(path, "/__traprat/metrics")
+    let is_summary = str_eq(path, "/__traprat/summary")
+
+    if !is_health && !is_metrics && !is_summary {
+        return None
+    }
+
+    let authed = request_has_admin_auth(req, admin_token)
+
+    if is_health {
+        if !health_enabled && !authed {
+            return None
+        }
+        let mut fields: vec[str] = vec[str]()
+        fields.push(json_field_str("status", "ok"))
+        fields.push(json_field_str("service", "traprat"))
+        fields.push(json_field_str("ts", ts_utc))
+        let r = json_response(200, json_object_fields(fields))
+        return Some(with_header(r, "Cache-Control", "no-store"))
+    }
+
+    if !authed {
+        // Silent fallthrough into honeypot prevents endpoint fingerprinting
+        return None
+    }
+
+    if is_metrics {
+        let body = format_prometheus_metrics(metrics, domain)
+        let r0 = Response { status: 200, body: body, headers: vec[Header]() }
+        let r1 = with_header(r0, "Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+        return Some(with_header(r1, "Cache-Control", "no-store"))
+    }
+
+    let body = format_summary_json(metrics, domain, ts_utc)
+    let r = json_response(200, body)
+    return Some(with_header(r, "Cache-Control", "no-store"))
+}
+
+pub fn cef_escape(raw: str) -> str
+    uses []
+{
+    let s1 = str_replace(raw, "\\", "\\\\")
+    let s2 = str_replace(s1, "=", "\\=")
+    let s3 = str_replace(s2, "\n", " ")
+    return str_replace(s3, "\r", " ")
+}
+
+fn clamp_cef_severity(susp: i64) -> i64
+    uses []
+{
+    let sev = susp / 10
+    if sev < 1 {
+        return 1
+    }
+    if sev > 10 {
+        return 10
+    }
+    return sev
+}
+
+pub fn format_event_cef(line: str) -> str
+    uses []
+{
+    let ts = cef_escape(match json_get_str_field(line, "ts") { Some(v) => v, None => "" })
+    let method = cef_escape(match json_get_str_field(line, "method") { Some(v) => v, None => "GET" })
+    let path = cef_escape(match json_get_str_field(line, "path") { Some(v) => v, None => "/" })
+    let host = cef_escape(match json_get_str_field(line, "host") { Some(v) => v, None => "" })
+    let svc = cef_escape(match json_get_str_field(line, "service") { Some(v) => v, None => "unknown" })
+    let ua_raw = cef_escape(match json_get_str_field(line, "user_agent") { Some(v) => v, None => "" })
+    let ua = if str_len(ua_raw) > 160 { str_slice(ua_raw, 0, 160) } else { ua_raw }
+    let status = match json_get_i64_field(line, "status") { Some(v) => v, None => 0 }
+    let susp = match json_get_i64_field(line, "suspicion_pct") { Some(v) => v, None => 0 }
+    let bytes_out = match json_get_i64_field(line, "bytes_out") { Some(v) => v, None => 0 }
+    let tarpit_ms = match json_get_i64_field(line, "tarpit_ms") { Some(v) => v, None => 0 }
+    let est_tok = estimated_tokens(bytes_out)
+    let sev = clamp_cef_severity(susp)
+    return f"CEF:0|Nomancry|Traprat|0.1.0|token_burn|Honeypot Hit ({svc})|{sev}|rt={ts} requestMethod={method} request={path} dhost={host} outcome={status} out={bytes_out} cn1={susp} cn1Label=SuspicionPct cn2={est_tok} cn2Label=EstTokensBurned cn3={tarpit_ms} cn3Label=TarpitMs requestClientApplication={ua}"
+}
+
+pub fn format_event_webhook_json(line: str) -> str
+    uses []
+{
+    let ts = match json_get_str_field(line, "ts") { Some(v) => v, None => "" }
+    let method = match json_get_str_field(line, "method") { Some(v) => v, None => "GET" }
+    let path = match json_get_str_field(line, "path") { Some(v) => v, None => "/" }
+    let host = match json_get_str_field(line, "host") { Some(v) => v, None => "" }
+    let svc = match json_get_str_field(line, "service") { Some(v) => v, None => "unknown" }
+    let ua = match json_get_str_field(line, "user_agent") { Some(v) => v, None => "" }
+    let status = match json_get_i64_field(line, "status") { Some(v) => v, None => 0 }
+    let susp = match json_get_i64_field(line, "suspicion_pct") { Some(v) => v, None => 0 }
+    let bytes_out = match json_get_i64_field(line, "bytes_out") { Some(v) => v, None => 0 }
+    let tarpit_ms = match json_get_i64_field(line, "tarpit_ms") { Some(v) => v, None => 0 }
+    let est_tok = estimated_tokens(bytes_out)
+    let summary = f"[TRAPRAT] {susp}% suspicion | {method} {path} -> {status} ({svc}) | out={bytes_out}B (~{est_tok} tok) | tarpit={tarpit_ms}ms"
+
+    let mut fields: vec[str] = vec[str]()
+    fields.push(json_field_str("ts", ts))
+    fields.push(json_field_str("method", method))
+    fields.push(json_field_str("path", path))
+    fields.push(json_field_str("host", host))
+    fields.push(json_field_str("service", svc))
+    fields.push(json_field_i64("status", status))
+    fields.push(json_field_str("user_agent", ua))
+    fields.push(json_field_i64("suspicion_pct", susp))
+    fields.push(json_field_i64("tarpit_ms", tarpit_ms))
+    fields.push(json_field_i64("bytes_out", bytes_out))
+    fields.push(json_field_i64("estimated_tokens_burned", est_tok))
+    fields.push(json_field_str("text", summary))
+    fields.push(json_field_str("content", summary))
+    return json_object_fields(fields)
+}
+
+pub fn export_events_jsonl(raw_jsonl: str, fmt: str, min_suspicion: i64, min_bytes: i64) -> str
+    uses []
+{
+    let lines = str_split(raw_jsonl, "\n")
+    let mut out = ""
+    let mut i = 0
+    while i < lines.len() {
+        let ln = str_trim(lines[i])
+        if str_len(ln) > 2 && json_validate(ln) {
+            let susp = match json_get_i64_field(ln, "suspicion_pct") { Some(v) => v, None => 0 }
+            let bytes_out = match json_get_i64_field(ln, "bytes_out") { Some(v) => v, None => 0 }
+            if susp >= min_suspicion && bytes_out >= min_bytes {
+                let row = if str_eq(fmt, "cef") {
+                    format_event_cef(ln)
+                } else {
+                    format_event_webhook_json(ln)
+                }
+                if str_len(out) > 0 {
+                    out = str_concat(out, "\n")
+                }
+                out = str_concat(out, row)
+            }
+        }
+        i = i + 1
+    }
+    return out
+}
+
+pub fn export_events_from_file(events_file: str, fmt: str, min_suspicion: i64, min_bytes: i64) -> res[str, str]
+    uses [FS.Read]
+{
+    match fs_read(events_file) {
+        Ok(raw) => return Ok(export_events_jsonl(raw, fmt, min_suspicion, min_bytes)),
+        Err(e) => return Err(e),
+    }
+}
