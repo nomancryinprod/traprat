@@ -1,0 +1,11 @@
+[package]
+name = "traprat"
+version = "0.1.0"
+entry = "src/main.nc"
+
+[policy]
+allow = ["IO", "Env", "Clock", "FS.Read", "FS.Write", "Crypto.Rng", "Net.Listen", "Deception.Tarpit"]
+deny = ["Proc", "Net", "Net.Http", "Net.Https", "FFI"]
+
+[fuzz]
+iters = 500

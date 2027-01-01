@@ -1,0 +1,18 @@
+Traprat
+Copyright (c) 2027 Traprat contributors
+
+This project is an independent clean-room implementation written from scratch
+in the Nomancry (nc) programming language.
+
+Attribution / Inspiration:
+The core concept of a deterministic, stateless, endless honeypot maze for
+luring and slowing down automated AI attack agents — using a fictional freight
+company theme, secret-derived hostnames/tokens/records, 404 responses for
+unverified guessed hostnames, and chained handoff clues across decoy services
+— is inspired by Trapman:
+
+  Trapman (https://github.com/colombo-77/Trapman)
+  Licensed under the Apache License, Version 2.0.
+
+No source code from the original Node.js implementation was copied or
+translated line-by-line into this repository.

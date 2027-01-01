@@ -1,0 +1,9 @@
+traprat
+traprat.nc_hash
+*.secret
+*.jsonl
+*.log
+.nc-cache/
+.nc/
+__pycache__/
+*.pyc

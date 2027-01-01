@@ -1,0 +1,9 @@
+.git
+.nc
+.nc-cache
+events.jsonl
+traprat.secret
+threat_report.json
+*.log
+*.nc_hash
+__pycache__

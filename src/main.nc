@@ -1,0 +1,347 @@
+mod main
+
+import http_server
+import http_router
+import rate_limit
+import json_codec
+import nc_reflex
+import physics
+import maze
+import limiter
+import logger
+import report
+import services
+import token_burn
+import tui
+
+fn parse_pos_i64(s: str, fallback: i64) -> i64
+    uses []
+{
+    let trimmed = str_trim(s)
+    if str_len(trimmed) == 0 || !is_digits_str(trimmed) {
+        return fallback
+    }
+    let mut acc: i64 = 0
+    let mut i = 0
+    while i < str_len(trimmed) {
+        let ch = str_slice(trimmed, i, i + 1)
+        let d = hex_nibble(ch)
+        if d > 9 {
+            return fallback
+        }
+        acc = (acc * 10) + d
+        i = i + 1
+    }
+    return acc
+}
+
+fn env_str_or(key: str, fallback: str) -> str
+    uses [Env]
+{
+    match env_get(key) {
+        Some(v) => {
+            let t = str_trim(v)
+            if str_len(t) > 0 {
+                return t
+            }
+            return fallback
+        }
+        None => return fallback,
+    }
+}
+
+fn env_i64_or(key: str, fallback: i64) -> i64
+    uses [Env]
+{
+    match env_get(key) {
+        Some(v) => return parse_pos_i64(v, fallback),
+        None => return fallback,
+    }
+}
+
+fn load_or_create_secret(path: str) -> res[str, str]
+    uses [FS.Read, FS.Write, Crypto.Rng]
+{
+    match fs_read(path) {
+        Ok(raw) => {
+            let trimmed = str_trim(raw)
+            if str_len(trimmed) >= 16 {
+                return Ok(trimmed)
+            }
+        }
+        Err(_) => {
+        }
+    }
+    let rnd: bytes[32] = csprng_bytes()
+    let hex = crypto_bytes_to_hex(rnd)
+    let line = str_concat(hex, "\n")
+    match fs_write(path, line) {
+        Ok(_) => return Ok(hex),
+        Err(e) => return Err(e),
+    }
+}
+
+fn load_existing_secret(path: str) -> res[str, str]
+    uses [FS.Read]
+{
+    match fs_read(path) {
+        Ok(raw) => {
+            let trimmed = str_trim(raw)
+            if str_len(trimmed) >= 16 {
+                return Ok(trimmed)
+            }
+            return Err("secret file is empty or shorter than 16 characters")
+        }
+        Err(e) => return Err(e),
+    }
+}
+
+fn derive_visitor_key(secret_key: str, req: Request) -> str
+    uses []
+{
+    let xff = match request_header(req, "x-forwarded-for") {
+        Some(v) => str_trim(trust(v)),
+        None => "",
+    }
+    let cid = match request_header(req, "x-client-id") {
+        Some(v) => str_trim(trust(v)),
+        None => "",
+    }
+    let ua = match request_header(req, "user-agent") {
+        Some(v) => str_trim(trust(v)),
+        None => "unknown",
+    }
+    let r1 = str_concat(cid, "|")
+    let r2 = str_concat(r1, xff)
+    let r3 = str_concat(r2, "|")
+    let raw = str_concat(r3, ua)
+    let dom = str_concat("visitor:", raw)
+    let hex = derive_hex(secret_key, dom)
+    return str_slice(hex, 0, 16)
+}
+
+fn rate_limited_response(limit: i64, remaining: i64, retry_after_ms: i64) -> Response
+    uses []
+{
+    let retry_sec = ceil_ms_to_sec(retry_after_ms)
+    let mut fields: vec[str] = vec[str]()
+    fields.push(json_field_str("error", "rate_limited"))
+    fields.push(json_field_str("message", "too many requests"))
+    let body = json_object_fields(fields)
+    let r0 = json_response(429, body)
+    let rs_s = i64_to_str(retry_sec)
+    let lim_s = i64_to_str(limit)
+    let rem_s = i64_to_str(remaining)
+    let r1 = with_header(r0, "Retry-After", rs_s)
+    let r2 = with_header(r1, "RateLimit-Limit", lim_s)
+    let r3 = with_header(r2, "RateLimit-Remaining", rem_s)
+    let r4 = with_header(r3, "RateLimit-Reset", rs_s)
+    return apply_security_headers(r4)
+}
+
+fn handle_http(
+    req: Request,
+    secret_key: str,
+    domain: str,
+    events_path: str,
+    max_tarpit_ms: i64,
+    workers: i64,
+    limiter_lock: chan[VisitorLimiter],
+    physics_lock: chan[PhysicsTable],
+    log_lock: chan[i64]
+) -> Response
+    uses [Clock, FS.Write]
+{
+    let now_ms = clock_now_ms()
+    let ts_utc = time_format_iso8601(now_ms / 1000)
+    let method = trust(req.method)
+    let raw_path = trust(req.path)
+    let raw_host = match request_header(req, "host") {
+        Some(v) => strip_host_port(trust(v)),
+        None => "",
+    }
+    let ua = match request_header(req, "user-agent") {
+        Some(v) => trust(v),
+        None => "",
+    }
+
+    // 1. Per-visitor Token Bucket rate limit
+    let vkey = derive_visitor_key(secret_key, req)
+    let mut allowed = true
+    let mut rl_limit: i64 = 30
+    let mut rl_remaining: i64 = 0
+    let mut rl_retry_ms: i64 = 1000
+    match chan_recv(limiter_lock) {
+        Some(st) => {
+            let dec = limiter_check(st, vkey, now_ms)
+            chan_send(limiter_lock, dec.state)
+            allowed = dec.allowed
+            rl_limit = dec.limit
+            rl_remaining = dec.remaining
+            rl_retry_ms = dec.retry_after_ms
+        }
+        None => {
+            allowed = false
+        }
+    }
+
+    let mut resp: Response = rate_limited_response(rl_limit, rl_remaining, rl_retry_ms)
+    let mut svc_name = "rate_limited"
+    let mut log_host = raw_host
+
+    if allowed {
+        let out = dispatch_with_token_burn(secret_key, domain, req)
+        let lim_s = i64_to_str(rl_limit)
+        let rem_s = i64_to_str(rl_remaining)
+        let r1 = with_header(out.response, "RateLimit-Limit", lim_s)
+        resp = with_header(r1, "RateLimit-Remaining", rem_s)
+        svc_name = out.service
+        log_host = out.host
+    }
+
+    // 2. Information-theoretic & physics-based visitor profiling + viscous tarpit
+    let guessed = str_eq(svc_name, "unknown_host")
+    let mut susp_pct: i64 = 0
+    let mut delay_ms: i64 = 0
+    match chan_recv(physics_lock) {
+        Some(pt) => {
+            let pdec = physics_table_observe(pt, vkey, now_ms, raw_path, log_host, guessed, max_tarpit_ms, workers)
+            chan_send(physics_lock, pdec.table)
+            susp_pct = suspicion_to_pct(pdec.suspicion)
+            delay_ms = pdec.tarpit_ms
+        }
+        None => {
+        }
+    }
+
+    // Apply Little's-Law-bounded shear-thickening viscous tarpit delay
+    if delay_ms > 0 {
+        sleep_ms(delay_ms)
+    }
+
+    // 3. Append privacy-safe event to events.jsonl (no body, no query string, with bytes_out)
+    let resp_bytes = str_len(resp.body)
+    let line = format_event_jsonl_with_bytes(
+        ts_utc,
+        method,
+        raw_path,
+        log_host,
+        svc_name,
+        resp.status,
+        ua,
+        susp_pct,
+        delay_ms,
+        resp_bytes
+    )
+    match chan_recv(log_lock) {
+        Some(seq) => {
+            let _ = append_event_jsonl(events_path, line)
+            chan_send(log_lock, seq + 1)
+        }
+        None => {
+        }
+    }
+    return resp
+}
+
+fn run_server(
+    host: str,
+    port: i64,
+    domain: str,
+    secret_file: str,
+    events_file: str,
+    rate_burst: i64,
+    rate_per_sec: i64,
+    max_tarpit_ms: i64,
+    secret_key: str
+)
+    uses [IO, Clock, FS.Write, Net.Listen]
+{
+    match httpd_listen(host, port) {
+        Ok(server) => {
+            let bound_port = httpd_port(server)
+            let workers: i64 = 4
+            print(f"traprat listening on http://{host}:{bound_port} (domain={domain})")
+            print(f"secret_file={secret_file} events_file={events_file} burst={rate_burst} rate_per_sec={rate_per_sec} max_tarpit_ms={max_tarpit_ms}")
+            let mut cfg = server_config()
+            cfg.workers = workers
+            cfg.max_connections = 512
+            cfg.max_header_bytes = 8192
+            cfg.max_body_bytes = 65536
+            cfg.header_timeout_ms = 5000
+            cfg.request_timeout_ms = 10000
+            cfg.idle_timeout_ms = 15000
+            cfg.drain_timeout_ms = 3000
+
+            let limiter_lock: chan[VisitorLimiter] = chan_new(1)
+            chan_send(limiter_lock, limiter_new(rate_burst, rate_per_sec, 512))
+            let physics_lock: chan[PhysicsTable] = chan_new(1)
+            chan_send(physics_lock, physics_table_new(512))
+            let log_lock: chan[i64] = chan_new(1)
+            chan_send(log_lock, 0)
+
+            let served = httpd_serve(server, cfg, fn(req: Request) -> Response uses [Clock, FS.Write] {
+                return handle_http(req, secret_key, domain, events_file, max_tarpit_ms, workers, limiter_lock, physics_lock, log_lock)
+            })
+            let _ = httpd_stop(server)
+            match served {
+                Ok(n) => print(f"traprat stopped cleanly after serving {n} requests"),
+                Err(e) => print(str_concat("traprat stopped with error: ", e)),
+            }
+        }
+        Err(e) => print(str_concat("traprat error: failed to bind listener: ", e)),
+    }
+}
+
+fn main()
+    uses [IO, Env, Clock, FS.Read, FS.Write, Crypto.Rng, Net.Listen]
+{
+    let mode = env_str_or("TRAPRAT_MODE", "serve")
+    let events_file = env_str_or("TRAPRAT_EVENTS_FILE", "events.jsonl")
+    let domain = env_str_or("TRAPRAT_DOMAIN", default_domain())
+    let secret_file = env_str_or("TRAPRAT_SECRET_FILE", "traprat.secret")
+
+    if str_eq(mode, "report") {
+        match generate_report_from_file(events_file) {
+            Ok(out) => print(out),
+            Err(e) => print(str_concat("traprat report error: ", e)),
+        }
+        return
+    }
+
+    if str_eq(mode, "trace") {
+        let candidate = env_str_or("TRAPRAT_TOKEN", "")
+        if str_len(candidate) == 0 {
+            print("{\"valid\":false,\"error\":\"missing_TRAPRAT_TOKEN_env\"}")
+            return
+        }
+        match load_existing_secret(secret_file) {
+            Ok(secret_key) => {
+                let res_json = trace_token_json(secret_key, domain, candidate)
+                print(res_json)
+            }
+            Err(e) => print(str_concat("traprat trace error: ", e)),
+        }
+        return
+    }
+
+    if str_eq(mode, "tui") || str_eq(mode, "watch") {
+        let filter_mode = env_str_or("TRAPRAT_TUI_FILTER", "all")
+        let once_flag = env_i64_or("TRAPRAT_TUI_ONCE", 0)
+        let refresh_ms = env_i64_or("TRAPRAT_TUI_REFRESH_MS", 200)
+        let safe_refresh = if refresh_ms < 50 { 50 } else { refresh_ms }
+        run_tui_mode(events_file, filter_mode, once_flag != 0, safe_refresh)
+        return
+    }
+
+    let host = env_str_or("TRAPRAT_HOST", "127.0.0.1")
+    let port = env_i64_or("TRAPRAT_PORT", 8088)
+    let rate_burst = env_i64_or("TRAPRAT_RATE_BURST", 30)
+    let rate_per_sec = env_i64_or("TRAPRAT_RATE_PER_SEC", 10)
+    let max_tarpit_ms = env_i64_or("TRAPRAT_MAX_TARPIT_MS", 200)
+
+    match load_or_create_secret(secret_file) {
+        Ok(secret_key) => run_server(host, port, domain, secret_file, events_file, rate_burst, rate_per_sec, max_tarpit_ms, secret_key),
+        Err(e) => print(str_concat("traprat error: failed to load secret: ", e)),
+    }
+}

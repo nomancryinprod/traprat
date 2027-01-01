@@ -1,0 +1,58 @@
+services:
+  traprat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: traprat:latest
+    container_name: traprat
+    restart: unless-stopped
+    read_only: true
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 64m
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid,nodev
+    ports:
+      # Bound strictly to localhost; expose publicly only via reverse proxy or Cloudflare Tunnel
+      - "127.0.0.1:8088:8088"
+    environment:
+      TRAPRAT_HOST: "0.0.0.0"
+      TRAPRAT_PORT: "8088"
+      TRAPRAT_DOMAIN: "${TRAPRAT_DOMAIN:-kestrelfreight.localhost}"
+      TRAPRAT_SECRET_FILE: "/var/lib/traprat/traprat.secret"
+      TRAPRAT_EVENTS_FILE: "/var/lib/traprat/events.jsonl"
+      TRAPRAT_RATE_BURST: "${TRAPRAT_RATE_BURST:-30}"
+      TRAPRAT_RATE_PER_SEC: "${TRAPRAT_RATE_PER_SEC:-10}"
+      TRAPRAT_MAX_TARPIT_MS: "${TRAPRAT_MAX_TARPIT_MS:-200}"
+    volumes:
+      - traprat_data:/var/lib/traprat
+    networks:
+      - traprat_internal
+
+  # Optional Cloudflare Tunnel sidecar:
+  #   CLOUDFLARE_TUNNEL_TOKEN=<token> docker compose --profile cloudflare up -d
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: traprat-cloudflared
+    profiles: ["cloudflare"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      - traprat
+    networks:
+      - traprat_internal
+      - tunnel_egress
+
+volumes:
+  traprat_data:
+
+networks:
+  # Internal-only bridge: Traprat container has ZERO outbound internet access
+  traprat_internal:
+    internal: true
+  tunnel_egress:
+    driver: bridge

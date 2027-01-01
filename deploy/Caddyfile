@@ -1,0 +1,17 @@
+# Caddy wildcard reverse proxy template for Traprat.
+# Preserves Host header (required for HMAC subdomain verification) and
+# sets X-Forwarded-For so per-visitor rate limiting & physics profiling stay accurate.
+#
+# Replace kestrelfreight.example with your domain (requires DNS-01 plugin for wildcard TLS).
+
+kestrelfreight.example, *.kestrelfreight.example {
+    request_body {
+        max_size 64KB
+    }
+
+    reverse_proxy 127.0.0.1:8088 {
+        header_up Host {http.request.host}
+        header_up X-Forwarded-For {http.request.remote.host}
+        header_down -Server
+    }
+}
