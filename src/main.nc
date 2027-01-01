@@ -12,6 +12,7 @@ import logger
 import report
 import services
 import token_burn
+import integration
 import tui
 
 fn parse_pos_i64(s: str, fallback: i64) -> i64
@@ -148,7 +149,10 @@ fn handle_http(
     workers: i64,
     limiter_lock: chan[VisitorLimiter],
     physics_lock: chan[PhysicsTable],
-    log_lock: chan[i64]
+    log_lock: chan[i64],
+    admin_token: str,
+    health_enabled: bool,
+    metrics_lock: chan[IntegrationMetrics]
 ) -> Response
     uses [Clock, FS.Write]
 {
@@ -163,6 +167,23 @@ fn handle_http(
     let ua = match request_header(req, "user-agent") {
         Some(v) => trust(v),
         None => "",
+    }
+
+    // 0. Optional integration endpoints (healthz, Prometheus metrics, JSON summary)
+    // Silently returns None when disabled or unauthenticated to avoid fingerprinting.
+    let mut snap_metrics = metrics_new()
+    match chan_recv(metrics_lock) {
+        Some(m) => {
+            snap_metrics = m
+            chan_send(metrics_lock, m)
+        }
+        None => {
+        }
+    }
+    match try_handle_integration(method, raw_path, req, admin_token, health_enabled, snap_metrics, domain, ts_utc) {
+        Some(iresp) => return iresp,
+        None => {
+        }
     }
 
     // 1. Per-visitor Token Bucket rate limit
@@ -219,8 +240,17 @@ fn handle_http(
         sleep_ms(delay_ms)
     }
 
-    // 3. Append privacy-safe event to events.jsonl (no body, no query string, with bytes_out)
+    // 3. Record O(1) RAM telemetry metrics and append privacy-safe event to events.jsonl
     let resp_bytes = str_len(resp.body)
+    let is_dump = str_contains(raw_path, "/v1/dump/")
+    match chan_recv(metrics_lock) {
+        Some(m) => {
+            let updated = metrics_record(m, resp.status, resp_bytes, susp_pct, delay_ms, is_dump)
+            chan_send(metrics_lock, updated)
+        }
+        None => {
+        }
+    }
     let line = format_event_jsonl_with_bytes(
         ts_utc,
         method,
@@ -253,7 +283,9 @@ fn run_server(
     rate_burst: i64,
     rate_per_sec: i64,
     max_tarpit_ms: i64,
-    secret_key: str
+    secret_key: str,
+    admin_token: str,
+    health_enabled: bool
 )
     uses [IO, Clock, FS.Write, Net.Listen]
 {
@@ -279,9 +311,11 @@ fn run_server(
             chan_send(physics_lock, physics_table_new(512))
             let log_lock: chan[i64] = chan_new(1)
             chan_send(log_lock, 0)
+            let metrics_lock: chan[IntegrationMetrics] = chan_new(1)
+            chan_send(metrics_lock, metrics_new())
 
             let served = httpd_serve(server, cfg, fn(req: Request) -> Response uses [Clock, FS.Write] {
-                return handle_http(req, secret_key, domain, events_file, max_tarpit_ms, workers, limiter_lock, physics_lock, log_lock)
+                return handle_http(req, secret_key, domain, events_file, max_tarpit_ms, workers, limiter_lock, physics_lock, log_lock, admin_token, health_enabled, metrics_lock)
             })
             let _ = httpd_stop(server)
             match served {
@@ -325,6 +359,21 @@ fn main()
         return
     }
 
+    if str_eq(mode, "export") || str_eq(mode, "bridge") {
+        let fmt = env_str_or("TRAPRAT_EXPORT_FORMAT", "cef")
+        let min_susp = env_i64_or("TRAPRAT_MIN_SUSPICION", 0)
+        let min_bytes = env_i64_or("TRAPRAT_MIN_BYTES", 0)
+        match export_events_from_file(events_file, fmt, min_susp, min_bytes) {
+            Ok(out) => {
+                if str_len(out) > 0 {
+                    print(out)
+                }
+            }
+            Err(e) => print(str_concat("traprat export error: ", e)),
+        }
+        return
+    }
+
     if str_eq(mode, "tui") || str_eq(mode, "watch") {
         let filter_mode = env_str_or("TRAPRAT_TUI_FILTER", "all")
         let once_flag = env_i64_or("TRAPRAT_TUI_ONCE", 0)
@@ -339,9 +388,11 @@ fn main()
     let rate_burst = env_i64_or("TRAPRAT_RATE_BURST", 30)
     let rate_per_sec = env_i64_or("TRAPRAT_RATE_PER_SEC", 10)
     let max_tarpit_ms = env_i64_or("TRAPRAT_MAX_TARPIT_MS", 200)
+    let admin_token = env_str_or("TRAPRAT_ADMIN_TOKEN", "")
+    let health_enabled = env_i64_or("TRAPRAT_HEALTH_ENABLED", 0) != 0
 
     match load_or_create_secret(secret_file) {
-        Ok(secret_key) => run_server(host, port, domain, secret_file, events_file, rate_burst, rate_per_sec, max_tarpit_ms, secret_key),
+        Ok(secret_key) => run_server(host, port, domain, secret_file, events_file, rate_burst, rate_per_sec, max_tarpit_ms, secret_key, admin_token, health_enabled),
         Err(e) => print(str_concat("traprat error: failed to load secret: ", e)),
     }
 }
