@@ -94,3 +94,43 @@ fn test_export_cef_and_webhook_json_pure_nc()
     assert(str_contains(wh_out, "\"content\":\"[TRAPRAT] 90% suspicion"))
     assert(!str_contains(wh_out, "landing"))
 }
+
+@test
+fn test_hardening_ct_eq_log_cap_and_init_bundle()
+    uses []
+{
+    assert(ct_str_eq("alpha-secret", "alpha-secret"))
+    assert(!ct_str_eq("alpha-secret", "alpha-secreX"))
+    assert(!ct_str_eq("alpha", "alpha-longer"))
+    assert(!ct_str_eq("", "x"))
+
+    assert(should_append_log(0, 1024))
+    assert(should_append_log(1023, 1024))
+    assert(!should_append_log(1024, 1024))
+    assert(should_append_log(999999, 0))
+
+    let bundle = format_init_bundle("trap.example.com", "127.0.0.1", 8088, "tok-xyz", "/var/lib/traprat/traprat.secret", "/var/lib/traprat/events.jsonl")
+    assert(str_contains(bundle, "TRAPRAT_DOMAIN=trap.example.com"))
+    assert(str_contains(bundle, "TRAPRAT_ADMIN_TOKEN=tok-xyz"))
+    assert(str_contains(bundle, "TRAPRAT_MAX_EVENTS_BYTES=52428800"))
+    assert(str_contains(bundle, "proxy_set_header Host $host;"))
+    assert(str_contains(bundle, "proxy_set_header X-Forwarded-For $remote_addr;"))
+    assert(str_contains(bundle, "header_up X-Forwarded-For {http.request.remote.host}"))
+}
+
+@test
+fn test_visitor_key_ignores_spoofed_headers_when_xff_present()
+    uses []
+{
+    let k1 = derive_stable_visitor_key_raw("203.0.113.10", "spoof-1", "Bot/1.0")
+    let k2 = derive_stable_visitor_key_raw("203.0.113.10, 10.0.0.1", "spoof-999", "FakeBrowser/9.0")
+    let k3 = derive_stable_visitor_key_raw("203.0.113.20", "spoof-1", "Bot/1.0")
+    assert(str_eq(k1, k2))
+    assert(!str_eq(k1, k3))
+    assert(str_eq(k1, "visitor_ip:203.0.113.10"))
+
+    // Direct local requests without X-Forwarded-For still isolate by cid+ua
+    let l1 = derive_stable_visitor_key_raw("", "c1", "ua1")
+    let l2 = derive_stable_visitor_key_raw("", "c2", "ua1")
+    assert(!str_eq(l1, l2))
+}
