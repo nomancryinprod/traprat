@@ -374,19 +374,24 @@ fn run_server(
     admin_token: str,
     health_enabled: bool,
     max_events_bytes: i64,
-    trust_xff: bool
+    trust_xff: bool,
+    workers_in: i64,
+    max_conns_in: i64,
+    max_visitors_in: i64
 )
     uses [IO, Clock, FS.Read, FS.Write, Net.Listen]
 {
     match httpd_listen(host, port) {
         Ok(server) => {
             let bound_port = httpd_port(server)
-            let workers: i64 = 8
+            let workers: i64 = if workers_in < 1 { 1 } else { if workers_in > 64 { 64 } else { workers_in } }
+            let max_conns: i64 = if max_conns_in < 64 { 64 } else { if max_conns_in > 8192 { 8192 } else { max_conns_in } }
+            let max_visitors: i64 = if max_visitors_in < 64 { 64 } else { if max_visitors_in > 16384 { 16384 } else { max_visitors_in } }
             print(f"traprat listening on http://{host}:{bound_port} (domain={domain})")
             print(f"secret_file={secret_file} events_file={events_file} burst={rate_burst} rate_per_sec={rate_per_sec} max_tarpit_ms={max_tarpit_ms}")
             let mut cfg = server_config()
             cfg.workers = workers
-            cfg.max_connections = 512
+            cfg.max_connections = max_conns
             cfg.max_header_bytes = 8192
             cfg.max_body_bytes = 65536
             cfg.header_timeout_ms = 5000
@@ -395,11 +400,11 @@ fn run_server(
             cfg.drain_timeout_ms = 3000
 
             let limiter_lock: chan[VisitorLimiter] = chan_new(1)
-            chan_send(limiter_lock, limiter_new(rate_burst, rate_per_sec, 512))
+            chan_send(limiter_lock, limiter_new(rate_burst, rate_per_sec, max_visitors))
             let dump_limiter_lock: chan[VisitorLimiter] = chan_new(1)
-            chan_send(dump_limiter_lock, limiter_new(dump_rate_burst, dump_rate_per_sec, 512))
+            chan_send(dump_limiter_lock, limiter_new(dump_rate_burst, dump_rate_per_sec, max_visitors))
             let physics_lock: chan[PhysicsTable] = chan_new(1)
-            chan_send(physics_lock, physics_table_new(512))
+            chan_send(physics_lock, physics_table_new(max_visitors))
             let initial_log_bytes: i64 = match fs_read(events_file) {
                 Ok(existing) => str_len(existing),
                 Err(_) => 0,
@@ -501,9 +506,12 @@ fn main()
     let health_enabled = env_i64_or("TRAPRAT_HEALTH_ENABLED", 0) != 0
     let max_events_bytes = env_i64_or("TRAPRAT_MAX_EVENTS_BYTES", 52428800)
     let trust_xff = env_i64_or("TRAPRAT_TRUST_XFF", 1) != 0
+    let workers_cfg = env_i64_or("TRAPRAT_WORKERS", 8)
+    let max_conns_cfg = env_i64_or("TRAPRAT_MAX_CONNECTIONS", 1024)
+    let max_visitors_cfg = env_i64_or("TRAPRAT_MAX_VISITORS", 512)
 
     match load_or_create_secret(secret_file) {
-        Ok(secret_key) => run_server(host, port, domain, secret_file, events_file, rate_burst, rate_per_sec, dump_rate_burst, dump_rate_per_sec, max_tarpit_ms, secret_key, admin_token, health_enabled, max_events_bytes, trust_xff),
+        Ok(secret_key) => run_server(host, port, domain, secret_file, events_file, rate_burst, rate_per_sec, dump_rate_burst, dump_rate_per_sec, max_tarpit_ms, secret_key, admin_token, health_enabled, max_events_bytes, trust_xff, workers_cfg, max_conns_cfg, max_visitors_cfg),
         Err(e) => print(str_concat("traprat error: failed to load secret: ", e)),
     }
 }
