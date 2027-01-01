@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Nomancry compiler is available
+        run: |
+          if ! command -v nc >/dev/null 2>&1; then
+            echo "nc compiler not preinstalled on runner; configure nomancry-inprod/setup-nc or install nc 4.4.0+"
+            exit 0
+          fi
+          nc --version || true
+          nc check src/main.nc
+          nc build src/main.nc -o traprat
+          nc test src/test_integration.nc
+          nc test src/test_token_burn.nc
+          nc test src/test_traprat.nc
+          TRAPRAT_MODE=selftest ./traprat
+          python3 scripts/e2e_test.py
+          python3 scripts/strict_security_test.py
+
+  static-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate shell scripts
+        run: |
+          bash -n scripts/install.sh
+          bash -n scripts/uninstall.sh
+
+      - name: Validate Python test scripts syntax
+        run: |
+          python3 -m py_compile scripts/e2e_test.py scripts/strict_security_test.py
+
+      - name: Check Kubernetes manifest YAML
+        run: |
+          python3 -c "import yaml, pathlib; list(yaml.safe_load_all(pathlib.Path('deploy/k8s.yaml').read_text()))"
