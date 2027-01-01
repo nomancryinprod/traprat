@@ -113,31 +113,60 @@ fn https_url(host: str, path: str) -> str
 
 // ---- Landing Page (Company Site + Forgotten Dev Breadcrumbs) ----
 
+fn persona_profile(secret_key: str) -> i64
+    uses []
+{
+    let h = derive_hex(secret_key, "traprat_persona_profile_v1")
+    let hi = hex_nibble(str_slice(h, 0, 1))
+    let lo = hex_nibble(str_slice(h, 1, 2))
+    return ((hi * 16) + lo) % 3
+}
+
 fn render_landing_html(secret_key: str, domain: str) -> str
     uses []
 {
+    let prof = persona_profile(secret_key)
     let contact = derive_person(secret_key, domain, "landing:ops")
     let hub1 = derive_hub_city(secret_key, "landing:hub1")
     let hub2 = derive_hub_city(secret_key, "landing:hub2")
+
+    let title = if prof == 1 {
+        "Northbridge Telemetry &amp; Relay Operations"
+    } else if prof == 2 {
+        "Harborline Supply-Chain EDI Gateway"
+    } else {
+        "Kestrel Freight &amp; Cold-Chain Logistics"
+    }
+    let tagline = if prof == 1 {
+        "Regional telemetry aggregation, carrier manifests, and scheduled batch relay services."
+    } else if prof == 2 {
+        "Partner EDI interchange, customs manifest routing, and scheduled settlement feeds."
+    } else {
+        "Temperature-controlled ocean and intermodal container freight across regional port terminals."
+    }
+    let comment = if prof == 1 {
+        "<!-- maintenance: purge /backup/deploy-notes.txt and /.env.bak after relay cutover -->"
+    } else if prof == 2 {
+        "<!-- ops note: remove /backup/deploy-notes.txt and /.env.bak prior to release freeze -->"
+    } else {
+        "<!-- TODO: remove /backup/deploy-notes.txt and /.env.bak before Monday cutover -->"
+    }
     let mut html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-    html = str_concat(html, "<title>Kestrel Freight &amp; Cold-Chain Logistics</title></head><body>")
-    html = str_concat(html, "<main><h1>Kestrel Freight &amp; Cold-Chain Logistics</h1>")
-    html = str_concat(html, "<p>Temperature-controlled ocean and intermodal container freight across regional port terminals.</p>")
-    html = str_concat(html, "<section><h2>Active Corridors</h2><ul>")
-    let li1a = str_concat("<li>", hub1)
-    let li1 = str_concat(li1a, " &harr; Cold-Chain Hub</li>")
+    html = str_concat(html, "<title>")
+    html = str_concat(html, title)
+    html = str_concat(html, "</title></head><body><main><h1>")
+    html = str_concat(html, title)
+    html = str_concat(html, "</h1><p>")
+    html = str_concat(html, tagline)
+    html = str_concat(html, "</p><section><h2>Active Corridors</h2><ul>")
+    let li1 = str_concat(str_concat("<li>", hub1), " &harr; Cold-Chain Hub</li>")
+    let li2 = str_concat(str_concat("<li>", hub2), " &harr; Intermodal Depot</li>")
     html = str_concat(html, li1)
-    let li2a = str_concat("<li>", hub2)
-    let li2 = str_concat(li2a, " &harr; Intermodal Depot</li>")
     html = str_concat(html, li2)
-    html = str_concat(html, "</ul></section>")
-    html = str_concat(html, "<section><h2>Operations Desk</h2>")
-    let p1 = str_concat("<p>Dispatch: ", contact.name)
-    let p2 = str_concat(p1, " (")
-    let p3 = str_concat(p2, contact.email)
-    let p4 = str_concat(p3, ")</p>")
+    html = str_concat(html, "</ul></section><section><h2>Operations Desk</h2>")
+    let p4 = str_concat(str_concat(str_concat("<p>Dispatch: ", contact.name), " ("), str_concat(contact.email, ")</p>"))
     html = str_concat(html, p4)
-    html = str_concat(html, "<!-- TODO: remove /backup/deploy-notes.txt and /.env.bak before Monday cutover -->")
+    html = str_concat(html, comment)
     html = str_concat(html, "</section></main></body></html>")
     return html
 }
@@ -173,7 +202,14 @@ fn render_forgotten_env_bak(secret_key: str, domain: str) -> str
     let up_url = https_url(hop.host, hop.hint_path)
     let aud_url = https_url(hop.host, "/v1/audit/events")
     let dbg_url = https_url(hop.host, "/v1/debug/last-error")
-    let mut out = "# DO NOT COMMIT - temp backup from Friday deploy\n"
+    let prof = persona_profile(secret_key)
+    let mut out = if prof == 1 {
+        "# temp relay snapshot - delete after verifying staging sync\n"
+    } else if prof == 2 {
+        "# legacy interchange env backup (do not check into scm)\n"
+    } else {
+        "# DO NOT COMMIT - temp backup from Friday deploy\n"
+    }
     out = str_concat(out, "# contact: ")
     out = str_concat(out, contact.email)
     out = str_concat(out, "\nEDI_UPSTREAM_HOST=")
@@ -195,7 +231,14 @@ fn render_deploy_notes(secret_key: str, domain: str) -> str
 {
     let hop = next_hop_from(secret_key, domain, "landing", "root", "primary")
     let dev = derive_person(secret_key, domain, "landing:dev")
-    let mut out = "Shift handoff ("
+    let prof = persona_profile(secret_key)
+    let mut out = if prof == 1 {
+        "On-call relay note ("
+    } else if prof == 2 {
+        "Weekend release handoff ("
+    } else {
+        "Shift handoff ("
+    }
     out = str_concat(out, dev.name)
     out = str_concat(out, ")\n----------------------------------------\n")
     out = str_concat(out, "Left the staging EDI mirror up over the weekend so customs batch sync can finish.\nHost: ")
