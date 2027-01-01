@@ -97,16 +97,24 @@ fn load_existing_secret(path: str) -> res[str, str]
     }
 }
 
-fn derive_visitor_key(secret_key: str, req: Request) -> str
+fn derive_visitor_key(secret_key: str, req: Request, trust_xff: bool) -> str
     uses []
 {
-    let xff = match request_header(req, "x-forwarded-for") {
-        Some(v) => str_trim(trust(v)),
-        None => "",
+    let xff = if trust_xff {
+        match request_header(req, "x-forwarded-for") {
+            Some(v) => str_trim(trust(v)),
+            None => "",
+        }
+    } else {
+        ""
     }
-    let cid = match request_header(req, "x-client-id") {
-        Some(v) => str_trim(trust(v)),
-        None => "",
+    let cid = if trust_xff {
+        match request_header(req, "x-client-id") {
+            Some(v) => str_trim(trust(v)),
+            None => "",
+        }
+    } else {
+        ""
     }
     let ua = match request_header(req, "user-agent") {
         Some(v) => str_trim(trust(v)),
@@ -136,6 +144,38 @@ fn rate_limited_response(limit: i64, remaining: i64, retry_after_ms: i64) -> Res
     return apply_security_headers(r4)
 }
 
+fn dump_page_hint_from_path(raw_path: str) -> i64
+    uses []
+{
+    let marker = "/v1/dump/p"
+    let mlen = str_len(marker)
+    let plen = str_len(raw_path)
+    let mut i: i64 = 0
+    while i + mlen <= plen {
+        if str_eq(str_slice(raw_path, i, i + mlen), marker) {
+            let mut j = i + mlen
+            let mut acc: i64 = 0
+            let mut digits: i64 = 0
+            while j < plen && digits < 6 {
+                let ch = str_slice(raw_path, j, j + 1)
+                if !is_digits_str(ch) {
+                    j = plen
+                } else {
+                    acc = (acc * 10) + hex_nibble(ch)
+                    digits = digits + 1
+                    j = j + 1
+                }
+            }
+            if digits > 0 && acc >= 1 {
+                return acc
+            }
+            return 1
+        }
+        i = i + 1
+    }
+    return 1
+}
+
 fn handle_http(
     req: Request,
     secret_key: str,
@@ -144,12 +184,15 @@ fn handle_http(
     max_tarpit_ms: i64,
     workers: i64,
     limiter_lock: chan[VisitorLimiter],
+    dump_limiter_lock: chan[VisitorLimiter],
     physics_lock: chan[PhysicsTable],
     log_lock: chan[i64],
     admin_token: str,
     health_enabled: bool,
     metrics_lock: chan[IntegrationMetrics],
-    max_events_bytes: i64
+    max_events_bytes: i64,
+    trust_xff: bool,
+    inflight_lock: chan[i64]
 ) -> Response
     uses [Clock, FS.Write]
 {
@@ -183,8 +226,9 @@ fn handle_http(
         }
     }
 
-    // 1. Per-visitor Token Bucket rate limit
-    let vkey = derive_visitor_key(secret_key, req)
+    // 1. Per-visitor Token Bucket rate limit (tighter secondary bucket for /v1/dump/*)
+    let vkey = derive_visitor_key(secret_key, req, trust_xff)
+    let is_dump = str_contains(raw_path, "/v1/dump/")
     let mut allowed = true
     let mut rl_limit: i64 = 30
     let mut rl_remaining: i64 = 0
@@ -200,6 +244,21 @@ fn handle_http(
         }
         None => {
             allowed = false
+        }
+    }
+    if allowed && is_dump {
+        match chan_recv(dump_limiter_lock) {
+            Some(dst) => {
+                let ddec = limiter_check(dst, vkey, now_ms)
+                chan_send(dump_limiter_lock, ddec.state)
+                allowed = ddec.allowed
+                rl_limit = ddec.limit
+                rl_remaining = ddec.remaining
+                rl_retry_ms = ddec.retry_after_ms
+            }
+            None => {
+                allowed = false
+            }
         }
     }
 
@@ -226,23 +285,46 @@ fn handle_http(
             let pdec = physics_table_observe(pt, vkey, now_ms, raw_path, log_host, guessed, max_tarpit_ms, workers)
             chan_send(physics_lock, pdec.table)
             susp_pct = suspicion_to_pct(pdec.suspicion)
-            delay_ms = pdec.tarpit_ms
+            if is_dump {
+                let dump_page = dump_page_hint_from_path(raw_path)
+                delay_ms = dump_viscous_delay_ms(pdec.suspicion, dump_page, max_tarpit_ms, workers)
+            } else {
+                delay_ms = pdec.tarpit_ms
+            }
         }
         None => {
         }
     }
 
-    // Apply Little's-Law-bounded shear-thickening viscous tarpit delay
-    if delay_ms > 0 {
-        sleep_ms(delay_ms)
+    // Adaptive Little's-Law backpressure: shed tarpit delay when >= 75% workers are busy
+    let mut cur_inflight: i64 = 0
+    match chan_recv(inflight_lock) {
+        Some(n) => {
+            cur_inflight = n + 1
+            chan_send(inflight_lock, cur_inflight)
+        }
+        None => {
+        }
+    }
+    let busy_limit = (workers * 3) / 4
+    let eff_delay_ms = if cur_inflight >= busy_limit && busy_limit > 0 { 0 } else { delay_ms }
+    if eff_delay_ms > 0 {
+        sleep_ms(eff_delay_ms)
+    }
+    match chan_recv(inflight_lock) {
+        Some(n) => {
+            let next_n = if n > 0 { n - 1 } else { 0 }
+            chan_send(inflight_lock, next_n)
+        }
+        None => {
+        }
     }
 
     // 3. Record O(1) RAM telemetry metrics and append privacy-safe event to events.jsonl
     let resp_bytes = str_len(resp.body)
-    let is_dump = str_contains(raw_path, "/v1/dump/")
     match chan_recv(metrics_lock) {
         Some(m) => {
-            let updated = metrics_record(m, resp.status, resp_bytes, susp_pct, delay_ms, is_dump)
+            let updated = metrics_record(m, resp.status, resp_bytes, susp_pct, eff_delay_ms, is_dump)
             chan_send(metrics_lock, updated)
         }
         None => {
@@ -257,7 +339,7 @@ fn handle_http(
         resp.status,
         ua,
         susp_pct,
-        delay_ms,
+        eff_delay_ms,
         resp_bytes
     )
     let line_bytes = str_len(line) + 1
@@ -285,11 +367,14 @@ fn run_server(
     events_file: str,
     rate_burst: i64,
     rate_per_sec: i64,
+    dump_rate_burst: i64,
+    dump_rate_per_sec: i64,
     max_tarpit_ms: i64,
     secret_key: str,
     admin_token: str,
     health_enabled: bool,
-    max_events_bytes: i64
+    max_events_bytes: i64,
+    trust_xff: bool
 )
     uses [IO, Clock, FS.Read, FS.Write, Net.Listen]
 {
@@ -311,6 +396,8 @@ fn run_server(
 
             let limiter_lock: chan[VisitorLimiter] = chan_new(1)
             chan_send(limiter_lock, limiter_new(rate_burst, rate_per_sec, 512))
+            let dump_limiter_lock: chan[VisitorLimiter] = chan_new(1)
+            chan_send(dump_limiter_lock, limiter_new(dump_rate_burst, dump_rate_per_sec, 512))
             let physics_lock: chan[PhysicsTable] = chan_new(1)
             chan_send(physics_lock, physics_table_new(512))
             let initial_log_bytes: i64 = match fs_read(events_file) {
@@ -321,9 +408,11 @@ fn run_server(
             chan_send(log_lock, initial_log_bytes)
             let metrics_lock: chan[IntegrationMetrics] = chan_new(1)
             chan_send(metrics_lock, metrics_new())
+            let inflight_lock: chan[i64] = chan_new(1)
+            chan_send(inflight_lock, 0)
 
             let served = httpd_serve(server, cfg, fn(req: Request) -> Response uses [Clock, FS.Write] {
-                return handle_http(req, secret_key, domain, events_file, max_tarpit_ms, workers, limiter_lock, physics_lock, log_lock, admin_token, health_enabled, metrics_lock, max_events_bytes)
+                return handle_http(req, secret_key, domain, events_file, max_tarpit_ms, workers, limiter_lock, dump_limiter_lock, physics_lock, log_lock, admin_token, health_enabled, metrics_lock, max_events_bytes, trust_xff, inflight_lock)
             })
             let _ = httpd_stop(server)
             match served {
@@ -405,13 +494,16 @@ fn main()
     let port = env_i64_or("TRAPRAT_PORT", 8088)
     let rate_burst = env_i64_or("TRAPRAT_RATE_BURST", 30)
     let rate_per_sec = env_i64_or("TRAPRAT_RATE_PER_SEC", 10)
+    let dump_rate_burst = env_i64_or("TRAPRAT_DUMP_RATE_BURST", 8)
+    let dump_rate_per_sec = env_i64_or("TRAPRAT_DUMP_RATE_PER_SEC", 2)
     let max_tarpit_ms = env_i64_or("TRAPRAT_MAX_TARPIT_MS", 200)
     let admin_token = env_str_or("TRAPRAT_ADMIN_TOKEN", "")
     let health_enabled = env_i64_or("TRAPRAT_HEALTH_ENABLED", 0) != 0
     let max_events_bytes = env_i64_or("TRAPRAT_MAX_EVENTS_BYTES", 52428800)
+    let trust_xff = env_i64_or("TRAPRAT_TRUST_XFF", 1) != 0
 
     match load_or_create_secret(secret_file) {
-        Ok(secret_key) => run_server(host, port, domain, secret_file, events_file, rate_burst, rate_per_sec, max_tarpit_ms, secret_key, admin_token, health_enabled, max_events_bytes),
+        Ok(secret_key) => run_server(host, port, domain, secret_file, events_file, rate_burst, rate_per_sec, dump_rate_burst, dump_rate_per_sec, max_tarpit_ms, secret_key, admin_token, health_enabled, max_events_bytes, trust_xff),
         Err(e) => print(str_concat("traprat error: failed to load secret: ", e)),
     }
 }
