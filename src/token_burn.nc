@@ -230,9 +230,16 @@ pub fn build_endless_dump_page(
     // Sunk-cost lure: remaining pages shifts deterministically between 34 and 61, never hits 0!
     let rem_est = 34 + ((page * 7 + slot) % 28)
 
+    // Per-deployment opaque prefix derived from secret_key (reduces cross-deployment fingerprinting)
+    let brand_tag = str_slice(derive_hex(secret_key, "dump_brand_prefix"), 0, 4)
+    let evt_prefix = str_concat(brand_tag, "-evt-")
+    let enc_prefix = str_concat(brand_tag, "_enc_v2_")
+    // Deterministic organic page sizing (12..34 records) so pages vary naturally in length
+    let rec_count = 12 + (((page * 13) + (slot * 7)) % 23)
+
     let mut records: vec[str] = vec[str]()
     let mut ri: i64 = 0
-    while ri < 24 {
+    while ri < rec_count {
         let idx_s = i64_to_str(ri)
         let p_s = i64_to_str(page)
         let s1 = str_concat(node_id, ":")
@@ -244,9 +251,9 @@ pub fn build_endless_dump_page(
         let h2 = derive_hex(secret_key, str_concat("rec_digest:", seed))
         let h3 = derive_hex(secret_key, str_concat("rec_blob:", seed))
 
-        let rec_id = str_concat("kfl-evt-", str_slice(h1, 0, 12))
+        let rec_id = str_concat(evt_prefix, str_slice(h1, 0, 12))
         let sha_dig = str_concat("sha256:", str_slice(h2, 0, 40))
-        let env_blob = str_concat("kfl_enc_v2_", str_slice(h3, 0, 48))
+        let env_blob = str_concat(enc_prefix, str_slice(h3, 0, 48))
         let sub_slot = slot + (page * 17) + (ri * 29)
         let ref_node = str_concat("shard-", i64_to_str(sub_slot % 1584))
         let status_txt = if ri % 5 == 0 {
@@ -262,7 +269,7 @@ pub fn build_endless_dump_page(
         rf.push(json_field_str("integrity_digest", sha_dig))
         rf.push(json_field_str("encrypted_envelope", env_blob))
         rf.push(json_field_str("sync_state", status_txt))
-        rf.push(json_field_i64("sequence_num", (page - 1) * 24 + ri + 1))
+        rf.push(json_field_i64("sequence_num", (page - 1) * 23 + ri + 1))
         records.push(json_object_fields(rf))
         ri = ri + 1
     }
