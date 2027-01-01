@@ -4,15 +4,14 @@ import http_server
 import http_router
 import json_codec
 
-// Built-in Pure-NC integration layer (zero Python, zero egress, zero Proc/FFI).
+// Built-in Pure-NC integration & hardening layer (zero Python, zero egress, zero Proc/FFI).
 // 1. Optional HTTP endpoints (hidden unless explicitly enabled via env vars):
 //    - GET /__traprat/healthz  (TRAPRAT_HEALTH_ENABLED=1 OR valid Bearer token)
 //    - GET /__traprat/metrics  (Prometheus format; requires TRAPRAT_ADMIN_TOKEN)
 //    - GET /__traprat/summary  (JSON summary; requires TRAPRAT_ADMIN_TOKEN)
-// 2. Built-in CLI exporter (TRAPRAT_MODE=export):
-//    - TRAPRAT_EXPORT_FORMAT=cef | json | webhook
-//    - TRAPRAT_MIN_SUSPICION=<0..100>
-//    - TRAPRAT_MIN_BYTES=<bytes>
+// 2. Built-in CLI exporter (TRAPRAT_MODE=export): cef | webhook
+// 3. Built-in init bundle (TRAPRAT_MODE=init): .env + Nginx + Caddy snippets
+// 4. Hardening: constant-time Bearer token compare + anti-disk-fill cap for events.jsonl.
 
 pub struct IntegrationMetrics {
     requests_total: i64,
@@ -70,6 +69,26 @@ pub fn estimated_tokens(bytes_out: i64) -> i64
     return bytes_out / 4
 }
 
+// Constant-time string equality to avoid timing side-channels on admin token checks.
+pub fn ct_str_eq(a: str, b: str) -> bool
+    uses []
+{
+    let la = str_len(a)
+    let lb = str_len(b)
+    let mut diff: i64 = if la == lb { 0 } else { 1 }
+    let max_len = if la > lb { la } else { lb }
+    let mut i: i64 = 0
+    while i < max_len {
+        let ca = if i < la { str_slice(a, i, i + 1) } else { "" }
+        let cb = if i < lb { str_slice(b, i, i + 1) } else { "" }
+        if !str_eq(ca, cb) {
+            diff = diff + 1
+        }
+        i = i + 1
+    }
+    return diff == 0
+}
+
 pub fn check_bearer_auth(auth_header: str, admin_token: str) -> bool
     uses []
 {
@@ -83,7 +102,97 @@ pub fn check_bearer_auth(auth_header: str, admin_token: str) -> bool
         return false
     }
     let supplied = str_trim(str_slice(h, str_len(prefix), str_len(h)))
-    return str_eq(supplied, tok)
+    return ct_str_eq(supplied, tok)
+}
+
+
+// Anti-spoofing visitor key derivation:
+// When behind a reverse proxy (X-Forwarded-For present), key strictly on the
+// proxy-supplied client IP so attackers cannot bypass rate limits / physics
+// profiling or evict the 512-slot table by rotating X-Client-Id or User-Agent.
+pub fn extract_first_xff_ip(xff: str) -> str
+    uses []
+{
+    let t = str_trim(xff)
+    if str_len(t) == 0 {
+        return ""
+    }
+    let parts = str_split(t, ",")
+    if parts.len() == 0 {
+        return t
+    }
+    return str_trim(parts[0])
+}
+
+pub fn derive_stable_visitor_key_raw(xff: str, cid: str, ua: str) -> str
+    uses []
+{
+    let ip = extract_first_xff_ip(xff)
+    if str_len(ip) > 0 {
+        return str_concat("visitor_ip:", ip)
+    }
+    let r1 = str_concat(str_trim(cid), "|")
+    let r2 = str_concat(r1, str_trim(ua))
+    return str_concat("visitor_local:", r2)
+}
+
+// Anti-disk-fill guard for events.jsonl (0 disables cap).
+pub fn should_append_log(logged_bytes: i64, max_bytes: i64) -> bool
+    uses []
+{
+    if max_bytes <= 0 {
+        return true
+    }
+    return logged_bytes < max_bytes
+}
+
+// Ready-to-paste production config bundle emitted by TRAPRAT_MODE=init.
+pub fn format_init_bundle(
+    domain: str,
+    host: str,
+    port: i64,
+    admin_token: str,
+    secret_file: str,
+    events_file: str
+) -> str
+    uses []
+{
+    let p_str = i64_to_str(port)
+    let mut out = "# === Traprat .env (save with chmod 600) ===\n"
+    out = str_concat(out, f"TRAPRAT_HOST={host}\n")
+    out = str_concat(out, f"TRAPRAT_PORT={p_str}\n")
+    out = str_concat(out, f"TRAPRAT_DOMAIN={domain}\n")
+    out = str_concat(out, f"TRAPRAT_SECRET_FILE={secret_file}\n")
+    out = str_concat(out, f"TRAPRAT_EVENTS_FILE={events_file}\n")
+    out = str_concat(out, "TRAPRAT_MAX_EVENTS_BYTES=52428800\n")
+    out = str_concat(out, "TRAPRAT_HEALTH_ENABLED=1\n")
+    out = str_concat(out, f"TRAPRAT_ADMIN_TOKEN={admin_token}\n\n")
+
+    out = str_concat(out, "# === Nginx (recommended: dedicated wildcard subdomain) ===\n")
+    out = str_concat(out, "server {\n")
+    out = str_concat(out, "    listen 443 ssl http2;\n")
+    out = str_concat(out, f"    server_name {domain} *.{domain};\n")
+    out = str_concat(out, "    location / {\n")
+    out = str_concat(out, f"        proxy_pass http://{host}:{p_str};\n")
+    out = str_concat(out, "        proxy_http_version 1.1;\n")
+    out = str_concat(out, "        proxy_set_header Connection \"\";\n")
+    out = str_concat(out, "        proxy_set_header Host $host;\n")
+    out = str_concat(out, "        proxy_set_header X-Forwarded-For $remote_addr;\n")
+    out = str_concat(out, "        proxy_buffering off;\n")
+    out = str_concat(out, "        add_header X-Robots-Tag \"noindex, nofollow, noarchive\" always;\n")
+    out = str_concat(out, "    }\n")
+    out = str_concat(out, "}\n\n")
+
+    out = str_concat(out, "# === Caddy ===\n")
+    out = str_concat(out, str_concat(domain, str_concat(", *.", str_concat(domain, " {\n"))))
+    out = str_concat(out, str_concat("    reverse_proxy ", str_concat(host, str_concat(":", str_concat(p_str, " {\n")))))
+    out = str_concat(out, "        header_up Host {http.request.host}\n")
+    out = str_concat(out, "        header_up X-Forwarded-For {http.request.remote.host}\n")
+    out = str_concat(out, "        header_down -Server\n")
+    out = str_concat(out, "        header_down X-Robots-Tag \"noindex, nofollow, noarchive\"\n")
+    out = str_concat(out, "    }\n")
+    out = str_concat(out, "}\n")
+    return out
 }
 
 pub fn request_has_admin_auth(req: Request, admin_token: str) -> bool
