@@ -165,3 +165,24 @@ fn test_visitor_shard_index_distribution_and_bounds()
     assert(visitor_shard_index("", 4) == 0)
     assert(visitor_shard_index("f999", 1) == 0)
 }
+
+@test
+fn test_metrics_track_global_shed_and_bogon_counters()
+    uses []
+{
+    let m0 = metrics_new()
+    let m1 = metrics_record_ex(m0, 429, 48, 0, 0, false, "global_rate_limited")
+    let m2 = metrics_record_ex(m1, 429, 48, 0, 0, true, "global_dump_limited")
+    let m3 = metrics_record_ex(m2, 404, 180, 10, 0, false, "bogon")
+    assert(m3.requests_total == 3)
+    assert(m3.global_shed_total == 2)
+    assert(m3.bogon_total == 1)
+
+    let prom = format_prometheus_metrics(m3, "trap.local")
+    assert(str_contains(prom, "traprat_global_shed_total{domain=\"trap.local\"} 2"))
+    assert(str_contains(prom, "traprat_bogon_total{domain=\"trap.local\"} 1"))
+
+    let sum = format_summary_json(m3, "trap.local", "2027-01-02T00:00:00Z")
+    assert(str_contains(sum, "\"global_shed_total\":2"))
+    assert(str_contains(sum, "\"bogon_total\":1"))
+}
