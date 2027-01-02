@@ -221,3 +221,50 @@ fn test_realistic_404_and_x_robots_tag()
     }
     assert(found_xrobots)
 }
+
+@test
+fn test_canary_id_attribution_deterministic_and_unique()
+    uses []
+{
+    let c1 = make_canary_id("secret-alpha", "node-a", 1)
+    let c1_rep = make_canary_id("secret-alpha", "node-a", 1)
+    let c2 = make_canary_id("secret-alpha", "node-a", 2)
+    let c_other_node = make_canary_id("secret-alpha", "node-b", 1)
+    let c_other_sec = make_canary_id("secret-beta", "node-a", 1)
+
+    assert(str_eq(c1, c1_rep))
+    assert(str_contains(c1, "-cnr-"))
+    assert(!str_eq(c1, c2))
+    assert(!str_eq(c1, c_other_node))
+    assert(!str_eq(c1, c_other_sec))
+
+    let dump = build_endless_dump_page("secret-alpha", "trap.local", "api", "api-a.trap.local", "node-a", 1, "p0001-aaaaaa")
+    assert(str_contains(dump, str_concat("\"canary_id\":\"", str_concat(c1, "\""))))
+}
+
+@test
+fn test_bogon_path_filter_blocks_noise_and_keeps_decoys()
+    uses []
+{
+    assert(is_bogon_path("/.git/config"))
+    assert(is_bogon_path("/wp-login.php"))
+    assert(is_bogon_path("/cgi-bin/test.sh"))
+    assert(is_bogon_path("/foo/../bar"))
+    assert(is_bogon_path("/a//b"))
+    assert(!is_bogon_path("/"))
+    assert(!is_bogon_path("/.env.bak"))
+    assert(!is_bogon_path("/backup/deploy-notes.txt"))
+    assert(!is_bogon_path("/internal/edi-status.json"))
+
+    let sec = "test-bogon-secret-07"
+    let dom = default_domain()
+    let r = dispatch_request(sec, dom, Request {
+        method: untrusted("GET"),
+        path: untrusted("/.git/config"),
+        query: untrusted(""),
+        headers: vec[RequestHeader](),
+        body: untrusted(""),
+    })
+    assert(r.response.status == 404)
+    assert(str_eq(r.service, "bogon"))
+}
