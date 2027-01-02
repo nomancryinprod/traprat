@@ -196,7 +196,9 @@ fn handle_http(
     metrics_lock: chan[IntegrationMetrics],
     max_events_bytes: i64,
     trust_xff: bool,
-    inflight_lock: chan[i64]
+    inflight_lock: chan[i64],
+    global_limiter_lock: chan[VisitorLimiter],
+    global_dump_limiter_lock: chan[VisitorLimiter]
 ) -> Response
     uses [Clock, FS.Write]
 {
@@ -230,14 +232,56 @@ fn handle_http(
         }
     }
 
-    // 1. Per-visitor Token Bucket rate limit (tighter secondary bucket for /v1/dump/*)
+    // 1. Global botnet shedding + per-visitor Token Bucket rate limit
     let vkey = derive_visitor_key(secret_key, req, trust_xff)
     let is_dump = str_contains(raw_path, "/v1/dump/")
     let mut allowed = true
+    let mut botnet_pressure = false
+    let mut shed_reason = ""
     let mut rl_limit: i64 = 30
     let mut rl_remaining: i64 = 0
     let mut rl_retry_ms: i64 = 1000
-    match chan_recv(limiter_lock) {
+    match chan_recv(global_limiter_lock) {
+        Some(gst) => {
+            let gdec = limiter_check(gst, "__global__", now_ms)
+            chan_send(global_limiter_lock, gdec.state)
+            if (gdec.remaining * 4) < gdec.limit {
+                botnet_pressure = true
+            }
+            if !gdec.allowed {
+                allowed = false
+                shed_reason = "global_rate_limited"
+                rl_limit = gdec.limit
+                rl_remaining = gdec.remaining
+                rl_retry_ms = gdec.retry_after_ms
+            }
+        }
+        None => {
+            allowed = false
+            shed_reason = "global_rate_limited"
+        }
+    }
+    if allowed && is_dump {
+        match chan_recv(global_dump_limiter_lock) {
+            Some(gdst) => {
+                let gddec = limiter_check(gdst, "__global_dump__", now_ms)
+                chan_send(global_dump_limiter_lock, gddec.state)
+                if !gddec.allowed {
+                    allowed = false
+                    shed_reason = "global_dump_limited"
+                    rl_limit = gddec.limit
+                    rl_remaining = gddec.remaining
+                    rl_retry_ms = gddec.retry_after_ms
+                }
+            }
+            None => {
+                allowed = false
+                shed_reason = "global_dump_limited"
+            }
+        }
+    }
+    if allowed {
+        match chan_recv(limiter_lock) {
         Some(st) => {
             let dec = limiter_check(st, vkey, now_ms)
             chan_send(limiter_lock, dec.state)
@@ -249,6 +293,7 @@ fn handle_http(
         None => {
             allowed = false
         }
+    }
     }
     if allowed && is_dump {
         match chan_recv(dump_limiter_lock) {
@@ -267,7 +312,7 @@ fn handle_http(
     }
 
     let mut resp: Response = rate_limited_response(rl_limit, rl_remaining, rl_retry_ms)
-    let mut svc_name = "rate_limited"
+        let mut svc_name = if str_len(shed_reason) > 0 { shed_reason } else { "rate_limited" }
     let mut log_host = raw_host
 
     if allowed {
@@ -300,6 +345,10 @@ fn handle_http(
         }
     }
 
+    // Shed tarpit delay immediately under global botnet pressure
+    if botnet_pressure {
+        delay_ms = 0
+    }
     // Adaptive Little's-Law backpressure: shed tarpit delay when >= 75% workers are busy
     let mut cur_inflight: i64 = 0
     match chan_recv(inflight_lock) {
@@ -381,7 +430,11 @@ fn run_server(
     trust_xff: bool,
     workers_in: i64,
     max_conns_in: i64,
-    max_visitors_in: i64
+    max_visitors_in: i64,
+    global_rate_burst_in: i64,
+    global_rate_per_sec_in: i64,
+    global_dump_burst_in: i64,
+    global_dump_per_sec_in: i64
 )
     uses [IO, Clock, FS.Read, FS.Write, Net.Listen]
 {
@@ -417,11 +470,19 @@ fn run_server(
             chan_send(log_lock, initial_log_bytes)
             let metrics_lock: chan[IntegrationMetrics] = chan_new(1)
             chan_send(metrics_lock, metrics_new())
+            let g_burst: i64 = if global_rate_burst_in < 10 { 10 } else { if global_rate_burst_in > 50000 { 50000 } else { global_rate_burst_in } }
+            let g_rate: i64 = if global_rate_per_sec_in < 1 { 1 } else { if global_rate_per_sec_in > 20000 { 20000 } else { global_rate_per_sec_in } }
+            let gd_burst: i64 = if global_dump_burst_in < 1 { 1 } else { if global_dump_burst_in > 10000 { 10000 } else { global_dump_burst_in } }
+            let gd_rate: i64 = if global_dump_per_sec_in < 1 { 1 } else { if global_dump_per_sec_in > 5000 { 5000 } else { global_dump_per_sec_in } }
             let inflight_lock: chan[i64] = chan_new(1)
             chan_send(inflight_lock, 0)
+            let global_limiter_lock: chan[VisitorLimiter] = chan_new(1)
+            chan_send(global_limiter_lock, limiter_new(g_burst, g_rate, 16))
+            let global_dump_limiter_lock: chan[VisitorLimiter] = chan_new(1)
+            chan_send(global_dump_limiter_lock, limiter_new(gd_burst, gd_rate, 16))
 
             let served = httpd_serve(server, cfg, fn(req: Request) -> Response uses [Clock, FS.Write] {
-                return handle_http(req, secret_key, domain, events_file, max_tarpit_ms, workers, limiter_lock, dump_limiter_lock, physics_lock, log_lock, admin_token, health_enabled, metrics_lock, max_events_bytes, trust_xff, inflight_lock)
+                return handle_http(req, secret_key, domain, events_file, max_tarpit_ms, workers, limiter_lock, dump_limiter_lock, physics_lock, log_lock, admin_token, health_enabled, metrics_lock, max_events_bytes, trust_xff, inflight_lock, global_limiter_lock, global_dump_limiter_lock)
             })
             let _ = httpd_stop(server)
             match served {
@@ -539,9 +600,13 @@ fn main()
     let workers_cfg = env_i64_or("TRAPRAT_WORKERS", 8)
     let max_conns_cfg = env_i64_or("TRAPRAT_MAX_CONNECTIONS", 1024)
     let max_visitors_cfg = env_i64_or("TRAPRAT_MAX_VISITORS", 512)
+    let global_rate_burst = env_i64_or("TRAPRAT_GLOBAL_RATE_BURST", 400)
+    let global_rate_per_sec = env_i64_or("TRAPRAT_GLOBAL_RATE_PER_SEC", 150)
+    let global_dump_burst = env_i64_or("TRAPRAT_GLOBAL_DUMP_BURST", 80)
+    let global_dump_per_sec = env_i64_or("TRAPRAT_GLOBAL_DUMP_PER_SEC", 25)
 
     match load_or_create_secret(secret_file) {
-        Ok(secret_key) => run_server(host, port, domain, secret_file, events_file, rate_burst, rate_per_sec, dump_rate_burst, dump_rate_per_sec, max_tarpit_ms, secret_key, admin_token, health_enabled, max_events_bytes, trust_xff, workers_cfg, max_conns_cfg, max_visitors_cfg),
+        Ok(secret_key) => run_server(host, port, domain, secret_file, events_file, rate_burst, rate_per_sec, dump_rate_burst, dump_rate_per_sec, max_tarpit_ms, secret_key, admin_token, health_enabled, max_events_bytes, trust_xff, workers_cfg, max_conns_cfg, max_visitors_cfg, global_rate_burst, global_rate_per_sec, global_dump_burst, global_dump_per_sec),
         Err(e) => print(str_concat("traprat error: failed to load secret: ", e)),
     }
 }
