@@ -3,6 +3,7 @@ mod integration
 import http_server
 import http_router
 import json_codec
+import maze
 
 // Built-in Pure-NC integration & hardening layer (zero Python, zero egress, zero Proc/FFI).
 // 1. Optional HTTP endpoints (hidden unless explicitly enabled via env vars):
@@ -475,4 +476,71 @@ pub fn export_events_from_file(events_file: str, fmt: str, min_suspicion: i64, m
         Ok(raw) => return Ok(export_events_jsonl(raw, fmt, min_suspicion, min_bytes)),
         Err(e) => return Err(e),
     }
+}
+
+// ---- Stateless Proof-of-Work (Hashcash) Gate for /v1/dump/* ----
+
+pub fn pow_challenge_for(secret_key: str, vkey: str, path: str) -> str
+    uses []
+{
+    let tag = str_concat("pow:", str_concat(vkey, str_concat(":", path)))
+    return str_slice(derive_hex(secret_key, tag), 0, 16)
+}
+
+fn hex_nibble_zero_bits(ch: str) -> i64
+    uses []
+{
+    if str_eq(ch, "0") { return 4 }
+    if str_eq(ch, "1") { return 3 }
+    if str_eq(ch, "2") || str_eq(ch, "3") { return 2 }
+    if str_eq(ch, "4") || str_eq(ch, "5") || str_eq(ch, "6") || str_eq(ch, "7") { return 1 }
+    return 0
+}
+
+pub fn count_leading_zero_bits_hex(hex_s: str) -> i64
+    uses []
+{
+    let n = str_len(hex_s)
+    let mut i: i64 = 0
+    let mut total: i64 = 0
+    while i < n {
+        let ch = str_slice(hex_s, i, i + 1)
+        let z = hex_nibble_zero_bits(ch)
+        total = total + z
+        if z < 4 {
+            return total
+        }
+        i = i + 1
+    }
+    return total
+}
+
+pub fn verify_pow_nonce(challenge: str, nonce: str, difficulty_bits: i64) -> bool
+    uses []
+{
+    if difficulty_bits <= 0 {
+        return true
+    }
+    let nn = str_trim(nonce)
+    if str_len(nn) == 0 || str_len(nn) > 64 {
+        return false
+    }
+    let digest = derive_hex(challenge, nn)
+    return count_leading_zero_bits_hex(digest) >= difficulty_bits
+}
+
+pub fn pow_required_response(challenge: str, difficulty_bits: i64) -> Response
+    uses []
+{
+    let mut fields: vec[str] = vec[str]()
+    fields.push(json_field_str("error", "pow_required"))
+    fields.push(json_field_str("algorithm", "hmac-sha256"))
+    fields.push(json_field_str("challenge", challenge))
+    fields.push(json_field_i64("difficulty_bits", difficulty_bits))
+    fields.push(json_field_str("header", "X-Traprat-PoW"))
+    let body = json_object_fields(fields)
+    let r = json_response(428, body)
+    let r1 = with_header(r, "Cache-Control", "no-store")
+    let r2 = with_header(r1, "X-Robots-Tag", "noindex, nofollow, noarchive")
+    return with_header(r2, "X-Traprat-PoW-Challenge", challenge)
 }
