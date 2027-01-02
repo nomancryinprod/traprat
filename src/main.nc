@@ -204,7 +204,8 @@ fn handle_http(
     trust_xff: bool,
     inflight_lock: chan[i64],
     global_limiter_lock: chan[VisitorLimiter],
-    global_dump_limiter_lock: chan[VisitorLimiter]
+    global_dump_limiter_lock: chan[VisitorLimiter],
+    pow_bits: i64
 ) -> Response
     uses [Clock, FS.Write]
 {
@@ -324,6 +325,18 @@ fn handle_http(
         let mut svc_name = if str_len(shed_reason) > 0 { shed_reason } else { "rate_limited" }
     let mut log_host = raw_host
 
+    if allowed && is_dump && pow_bits > 0 {
+        let ch = pow_challenge_for(secret_key, vkey, raw_path)
+        let nonce = match request_header(req, "x-traprat-pow") {
+            Some(v) => str_trim(trust(v)),
+            None => "",
+        }
+        if !verify_pow_nonce(ch, nonce, pow_bits) {
+            resp = pow_required_response(ch, pow_bits)
+            svc_name = "pow_required"
+            allowed = false
+        }
+    }
     if allowed {
         let out = dispatch_with_token_burn(secret_key, domain, req)
         let lim_s = i64_to_str(rl_limit)
@@ -443,7 +456,8 @@ fn run_server(
     global_rate_burst_in: i64,
     global_rate_per_sec_in: i64,
     global_dump_burst_in: i64,
-    global_dump_per_sec_in: i64
+    global_dump_per_sec_in: i64,
+    pow_bits_in: i64
 )
     uses [IO, Clock, FS.Read, FS.Write, Net.Listen]
 {
@@ -497,6 +511,7 @@ fn run_server(
             let g_rate: i64 = if global_rate_per_sec_in < 1 { 1 } else { if global_rate_per_sec_in > 20000 { 20000 } else { global_rate_per_sec_in } }
             let gd_burst: i64 = if global_dump_burst_in < 1 { 1 } else { if global_dump_burst_in > 10000 { 10000 } else { global_dump_burst_in } }
             let gd_rate: i64 = if global_dump_per_sec_in < 1 { 1 } else { if global_dump_per_sec_in > 5000 { 5000 } else { global_dump_per_sec_in } }
+            let pow_bits: i64 = if pow_bits_in < 0 { 0 } else { if pow_bits_in > 24 { 24 } else { pow_bits_in } }
             let inflight_lock: chan[i64] = chan_new(1)
             chan_send(inflight_lock, 0)
             let global_limiter_lock: chan[VisitorLimiter] = chan_new(1)
@@ -505,7 +520,7 @@ fn run_server(
             chan_send(global_dump_limiter_lock, limiter_new(gd_burst, gd_rate, 16))
 
             let served = httpd_serve(server, cfg, fn(req: Request) -> Response uses [Clock, FS.Write] {
-                return handle_http(req, secret_key, domain, events_file, max_tarpit_ms, workers, lim0, lim1, lim2, lim3, dlim0, dlim1, dlim2, dlim3, physics_lock, log_lock, admin_token, health_enabled, metrics_lock, max_events_bytes, trust_xff, inflight_lock, global_limiter_lock, global_dump_limiter_lock)
+                return handle_http(req, secret_key, domain, events_file, max_tarpit_ms, workers, lim0, lim1, lim2, lim3, dlim0, dlim1, dlim2, dlim3, physics_lock, log_lock, admin_token, health_enabled, metrics_lock, max_events_bytes, trust_xff, inflight_lock, global_limiter_lock, global_dump_limiter_lock, pow_bits)
             })
             let _ = httpd_stop(server)
             match served {
@@ -627,9 +642,10 @@ fn main()
     let global_rate_per_sec = env_i64_or("TRAPRAT_GLOBAL_RATE_PER_SEC", 150)
     let global_dump_burst = env_i64_or("TRAPRAT_GLOBAL_DUMP_BURST", 80)
     let global_dump_per_sec = env_i64_or("TRAPRAT_GLOBAL_DUMP_PER_SEC", 25)
+    let pow_bits_cfg = env_i64_or("TRAPRAT_POW_BITS", 0)
 
     match load_or_create_secret(secret_file) {
-        Ok(secret_key) => run_server(host, port, domain, secret_file, events_file, rate_burst, rate_per_sec, dump_rate_burst, dump_rate_per_sec, max_tarpit_ms, secret_key, admin_token, health_enabled, max_events_bytes, trust_xff, workers_cfg, max_conns_cfg, max_visitors_cfg, global_rate_burst, global_rate_per_sec, global_dump_burst, global_dump_per_sec),
+        Ok(secret_key) => run_server(host, port, domain, secret_file, events_file, rate_burst, rate_per_sec, dump_rate_burst, dump_rate_per_sec, max_tarpit_ms, secret_key, admin_token, health_enabled, max_events_bytes, trust_xff, workers_cfg, max_conns_cfg, max_visitors_cfg, global_rate_burst, global_rate_per_sec, global_dump_burst, global_dump_per_sec, pow_bits_cfg),
         Err(e) => print(str_concat("traprat error: failed to load secret: ", e)),
     }
 }
