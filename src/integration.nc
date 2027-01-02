@@ -20,6 +20,8 @@ pub struct IntegrationMetrics {
     high_suspicion_total: i64,
     tarpit_delay_ms_total: i64,
     dump_requests_total: i64,
+    global_shed_total: i64,
+    bogon_total: i64,
 }
 
 pub fn metrics_new() -> IntegrationMetrics
@@ -32,6 +34,38 @@ pub fn metrics_new() -> IntegrationMetrics
         high_suspicion_total: 0,
         tarpit_delay_ms_total: 0,
         dump_requests_total: 0,
+        global_shed_total: 0,
+        bogon_total: 0,
+    }
+}
+
+pub fn metrics_record_ex(
+    m: IntegrationMetrics,
+    status: i64,
+    bytes_out: i64,
+    suspicion_pct: i64,
+    tarpit_ms: i64,
+    is_dump: bool,
+    svc_name: str
+) -> IntegrationMetrics
+    uses []
+{
+    let safe_bytes = if bytes_out < 0 { 0 } else { bytes_out }
+    let safe_delay = if tarpit_ms < 0 { 0 } else { tarpit_ms }
+    let rl_inc = if status == 429 { 1 } else { 0 }
+    let susp_inc = if suspicion_pct >= 70 { 1 } else { 0 }
+    let dump_inc = if is_dump { 1 } else { 0 }
+    let shed_inc = if str_eq(svc_name, "global_rate_limited") || str_eq(svc_name, "global_dump_limited") { 1 } else { 0 }
+    let bogon_inc = if str_eq(svc_name, "bogon") { 1 } else { 0 }
+    return IntegrationMetrics {
+        requests_total: m.requests_total + 1,
+        token_burn_bytes_total: m.token_burn_bytes_total + safe_bytes,
+        rate_limited_total: m.rate_limited_total + rl_inc,
+        high_suspicion_total: m.high_suspicion_total + susp_inc,
+        tarpit_delay_ms_total: m.tarpit_delay_ms_total + safe_delay,
+        dump_requests_total: m.dump_requests_total + dump_inc,
+        global_shed_total: m.global_shed_total + shed_inc,
+        bogon_total: m.bogon_total + bogon_inc,
     }
 }
 
@@ -45,19 +79,7 @@ pub fn metrics_record(
 ) -> IntegrationMetrics
     uses []
 {
-    let safe_bytes = if bytes_out < 0 { 0 } else { bytes_out }
-    let safe_delay = if tarpit_ms < 0 { 0 } else { tarpit_ms }
-    let rl_inc = if status == 429 { 1 } else { 0 }
-    let susp_inc = if suspicion_pct >= 70 { 1 } else { 0 }
-    let dump_inc = if is_dump { 1 } else { 0 }
-    return IntegrationMetrics {
-        requests_total: m.requests_total + 1,
-        token_burn_bytes_total: m.token_burn_bytes_total + safe_bytes,
-        rate_limited_total: m.rate_limited_total + rl_inc,
-        high_suspicion_total: m.high_suspicion_total + susp_inc,
-        tarpit_delay_ms_total: m.tarpit_delay_ms_total + safe_delay,
-        dump_requests_total: m.dump_requests_total + dump_inc,
-    }
+    return metrics_record_ex(m, status, bytes_out, suspicion_pct, tarpit_ms, is_dump, "")
 }
 
 pub fn estimated_tokens(bytes_out: i64) -> i64
@@ -257,6 +279,14 @@ pub fn format_prometheus_metrics(m: IntegrationMetrics, domain: str) -> str
     out = str_concat(out, "# HELP traprat_tarpit_delay_ms_total Cumulative viscous tarpit delay applied (ms).\n")
     out = str_concat(out, "# TYPE traprat_tarpit_delay_ms_total counter\n")
     out = str_concat(out, f"traprat_tarpit_delay_ms_total{{domain=\"{domain}\"}} {m.tarpit_delay_ms_total}\n")
+
+    out = str_concat(out, "# HELP traprat_global_shed_total Requests shed by global botnet rate limiters.\n")
+    out = str_concat(out, "# TYPE traprat_global_shed_total counter\n")
+    out = str_concat(out, f"traprat_global_shed_total{{domain=\"{domain}\"}} {m.global_shed_total}\n")
+
+    out = str_concat(out, "# HELP traprat_bogon_total Scanner noise requests filtered by bogon path rules.\n")
+    out = str_concat(out, "# TYPE traprat_bogon_total counter\n")
+    out = str_concat(out, f"traprat_bogon_total{{domain=\"{domain}\"}} {m.bogon_total}\n")
     return out
 }
 
@@ -276,6 +306,8 @@ pub fn format_summary_json(m: IntegrationMetrics, domain: str, ts_utc: str) -> s
     fields.push(json_field_i64("rate_limited_total", m.rate_limited_total))
     fields.push(json_field_i64("high_suspicion_events_total", m.high_suspicion_total))
     fields.push(json_field_i64("tarpit_delay_ms_total", m.tarpit_delay_ms_total))
+    fields.push(json_field_i64("global_shed_total", m.global_shed_total))
+    fields.push(json_field_i64("bogon_total", m.bogon_total))
     return json_object_fields(fields)
 }
 
