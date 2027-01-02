@@ -386,7 +386,7 @@ fn handle_http(
     let resp_bytes = str_len(resp.body)
     match chan_recv(metrics_lock) {
         Some(m) => {
-            let updated = metrics_record(m, resp.status, resp_bytes, susp_pct, eff_delay_ms, is_dump)
+            let updated = metrics_record_ex(m, resp.status, resp_bytes, susp_pct, eff_delay_ms, is_dump, svc_name)
             chan_send(metrics_lock, updated)
         }
         None => {
