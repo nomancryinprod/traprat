@@ -116,11 +116,15 @@ fn derive_visitor_key(secret_key: str, req: Request, trust_xff: bool) -> str
     } else {
         ""
     }
+    let peer = match request_header(req, "x-peer-addr") {
+        Some(v) => str_trim(trust(v)),
+        None => "",
+    }
     let ua = match request_header(req, "user-agent") {
         Some(v) => str_trim(trust(v)),
         None => "unknown",
     }
-    let dom = derive_stable_visitor_key_raw(xff, cid, ua)
+    let dom = derive_stable_visitor_key_with_peer(peer, xff, cid, ua)
     let hex = derive_hex(secret_key, dom)
     return str_slice(hex, 0, 16)
 }
