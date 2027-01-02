@@ -250,6 +250,27 @@ fn render_deploy_notes(secret_key: str, domain: str) -> str
     return out
 }
 
+pub fn is_bogon_path(path: str) -> bool
+    uses []
+{
+    if str_len(path) > 256 {
+        return true
+    }
+    if str_contains(path, "..") || str_contains(path, "\\") || str_contains(path, "%00") || str_contains(path, "//") {
+        return true
+    }
+    if str_starts_with(path, "/.git/") || str_starts_with(path, "/.svn/") || str_starts_with(path, "/.hg/") {
+        return true
+    }
+    if str_eq(path, "/.DS_Store") || str_eq(path, "/.htaccess") || str_eq(path, "/.htpasswd") {
+        return true
+    }
+    if str_starts_with(path, "/wp-admin") || str_starts_with(path, "/wp-login") || str_starts_with(path, "/phpmyadmin") || str_eq(path, "/xmlrpc.php") || str_starts_with(path, "/cgi-bin/") {
+        return true
+    }
+    return false
+}
+
 fn realistic_404_for_path(path: str) -> Response
     uses []
 {
@@ -1879,6 +1900,13 @@ pub fn dispatch_request(secret_key: str, domain: str, req: Request) -> DispatchO
         return DispatchOutcome {
             response: json_err(400, "bad_request", "invalid request path"),
             service: host_info.svc,
+            host: host_info.host,
+        }
+    }
+    if is_bogon_path(clean_path) {
+        return DispatchOutcome {
+            response: realistic_404_for_path(clean_path),
+            service: "bogon",
             host: host_info.host,
         }
     }
