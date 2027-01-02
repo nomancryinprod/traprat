@@ -2,6 +2,7 @@ mod test_integration
 
 import http_server
 import integration
+import limiter
 
 fn make_req(auth: str) -> Request
     uses []
@@ -149,4 +150,18 @@ fn test_visitor_key_prefers_kernel_peer_addr_when_xff_absent()
     // Proxy-verified XFF still takes precedence when trusted & present
     let x1 = derive_stable_visitor_key_with_peer("127.0.0.1", "203.0.113.42", "", "Bot/1.0")
     assert(str_eq(x1, "visitor_ip:203.0.113.42"))
+}
+
+@test
+fn test_visitor_shard_index_distribution_and_bounds()
+    uses []
+{
+    assert(visitor_shard_index("0abc", 4) == 0)
+    assert(visitor_shard_index("1abc", 4) == 1)
+    assert(visitor_shard_index("2abc", 4) == 2)
+    assert(visitor_shard_index("3abc", 4) == 3)
+    assert(visitor_shard_index("f999", 4) == 3)
+    assert(visitor_shard_index("a000", 4) == 2)
+    assert(visitor_shard_index("", 4) == 0)
+    assert(visitor_shard_index("f999", 1) == 0)
 }
