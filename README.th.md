@@ -16,10 +16,10 @@ Traprat คือ honeypot เขาวงกตเผา token ฝั่งป�
 
 - **Pure `nc` sandbox:** `nc.toml` อนุญาตเฉพาะ `IO`, `Env`, `Clock`, `FS.Read`, `FS.Write`, `Crypto.Rng`, `Net.Listen` และ `Deception.Tarpit` โดยปิด `Proc`, `Net`, `Net.Http`, `Net.Https` และ `FFI`
 - **เขาวงกต RAM คงที่:** สร้างบริการจำลอง 12 บริการและหน้า `/v1/dump/*` แบบกำหนดได้จาก `traprat.secret` โดยไม่ใช้ฐานข้อมูล ตาราง rate limit และตาราง physics ใช้การวนทับแบบ `O(1)` ring-buffer (`512` ช่อง)
-- **Cursor ป้องกันการปลอมแปลง:** ตรวจ HMAC tag ของ `/v1/dump/<cursor>` แบบ constant-time (cursor ปลอมตอบ `404`) สุ่มขนาดหน้าด้วย Irwin-Hall (`n=3`, `12..34` รายการ) และจัดเลข `sequence_num` ต่อเนื่องไม่กระโดดข้ามหน้า `1..32`
+- **Cursor ป้องกันการปลอมแปลงและ `canary_id`:** ตรวจ HMAC tag ของ `/v1/dump/<cursor>` แบบ constant-time (cursor ปลอมตอบ `404`) ฝัง `canary_id` (`<brand>-cnr-<8hex>`) ที่ผูกกับ secret, node และหน้าไว้ในทุก dump page เพื่อตามรอยเมื่อข้อมูลหลุด สุ่มขนาดหน้าด้วย Irwin-Hall (`n=3`, `12..34` รายการ) และจัดเลข `sequence_num` ต่อเนื่อง
 - **สลับหน้าตาและ schema ตาม secret:** สลับ persona หน้าแรก/ไฟล์ล่อได้ 3 แบบ และสลับ JSON schema ของ `/v1/dump/*` ได้ 3 แบบ (`records`, `entries`, `items`) จาก `traprat.secret`
 - **Rate limit สองชั้นและ backpressure:** แยกโควตาทั่วไป (`30` burst, `10/s`) ออกจาก `/v1/dump/*` (`8` burst, `2/s`) หน่วงตามความลึกด้วยสูตรอิ่มตัวภายใต้ขอบเขต Little's Law และตัด delay เหลือ `0 ms` เมื่อ worker ยุ่ง `>= 75%`
-- **ค่าเริ่มต้นปลอดภัย:** ส่ง `X-Robots-Tag: noindex, nofollow, noarchive` จากตัวเซิร์ฟเวอร์โดยตรง แยก `404` เป็น HTML สำหรับ path เว็บและ JSON สำหรับ path API จำกัดขนาด `events.jsonl` ข้ามการรีสตาร์ท และไม่บันทึก query string
+- **ค่าเริ่มต้นปลอดภัย:** ส่ง `X-Robots-Tag: noindex, nofollow, noarchive` จากตัวเซิร์ฟเวอร์โดยตรง แยก `404` เป็น HTML สำหรับ path เว็บและ JSON สำหรับ path API ติดป้าย path สแกนเนอร์ขยะ (`/.git/`, `/wp-login`, traversal) เป็น `service: "bogon"` จำกัดขนาด `events.jsonl` ข้ามการรีสตาร์ท และไม่บันทึก query string
 
 ## สิ่งที่ต้องมี
 
@@ -47,7 +47,7 @@ TRAPRAT_ADMIN_TOKEN="$(openssl rand -hex 24)" \
 TRAPRAT_MODE=init TRAPRAT_DOMAIN="trap.yourdomain.com" ./traprat
 ```
 
-สคริปต์ติดตั้งและถอนการติดตั้งสำหรับ systemd อยู่ใน `scripts/install.sh` (รองรับ `--dry-run`) และ `scripts/uninstall.sh` (รองรับ `--purge`)
+ไบนารี Linux x86_64 และ `SHA256SUMS.txt` ที่คอมไพล์แล้วอยู่ที่หน้า [v0.2.0 Release](https://github.com/nomancryinprod/traprat/releases/tag/v0.2.0) สคริปต์ติดตั้งและถอนการติดตั้งสำหรับ systemd อยู่ใน `scripts/install.sh` (รองรับ `--dry-run`) และ `scripts/uninstall.sh` (รองรับ `--purge`)
 
 ## วางหลัง Reverse Proxy หรือ WAF
 
@@ -57,6 +57,7 @@ TRAPRAT_MODE=init TRAPRAT_DOMAIN="trap.yourdomain.com" ./traprat
 
 - `deploy/nginx-waf.conf`: ทดสอบกับ `nginx 1.22.1` แล้ว ตั้ง `limit_req_zone` (`10r/s` ทั่วไป, `2r/s` `/v1/dump/`), `limit_conn_zone` (`16` conn/IP), ตัด HTTP method ที่ไม่อนุญาตด้วย `444`, ทับ `X-Forwarded-For` และ `X-Real-IP` ด้วย `$remote_addr`, ล้าง `X-Client-Id` และตั้ง timeout กัน slowloris
 - `deploy/waf-rules.md`: กฎ Cloudflare WAF และหมายเหตุการส่งต่อ IP จริง
+- `deploy/k8s.yaml`: manifest Kubernetes แบบ non-root และ read-only rootfs
 - `deploy/nginx.conf`, `deploy/Caddyfile`, `deploy/cloudflared.yml`, `deploy/traprat.service` และ `docker-compose.yml`: เทมเพลตการติดตั้งมาตรฐาน
 
 ## มอนิเตอร์และโหมด CLI
@@ -90,6 +91,7 @@ TRAPRAT_MODE=export TRAPRAT_EXPORT_FORMAT=webhook TRAPRAT_MIN_SUSPICION=70 ./tra
 | `report` | สรุปรายงานภัยคุกคามจาก `events.jsonl` |
 | `trace` | แกะรอย token ที่หลุด (`TRAPRAT_TOKEN=...`) กลับไปหาบริการและ slot |
 | `export` | ส่งออกรายการที่กรองแล้วเป็น `cef` หรือ `webhook` จาก `events.jsonl` |
+| `selftest` | ตรวจสอบ HMAC และค่าตั้งต้นแบบออฟไลน์ก่อนรันจริง |
 
 ### ตัวแปรสภาพแวดล้อม
 
@@ -112,18 +114,22 @@ TRAPRAT_MODE=export TRAPRAT_EXPORT_FORMAT=webhook TRAPRAT_MIN_SUSPICION=70 ./tra
 | `TRAPRAT_EXPORT_FORMAT` | `cef` | รูปแบบไฟล์ส่งออกของ `TRAPRAT_MODE=export` (`cef` หรือ `webhook`) |
 | `TRAPRAT_MIN_SUSPICION` | `0` | กรองคะแนนความน่าสงสัยขั้นต่ำตอนส่งออก |
 | `TRAPRAT_MIN_BYTES` | `0` | กรองขนาด response ขั้นต่ำตอนส่งออก |
+| `TRAPRAT_WORKERS` | `8` | จำนวน worker pool (`1..64`) |
+| `TRAPRAT_MAX_CONNECTIONS` | `1024` | จำนวน connection พร้อมกันสูงสุด (`64..8192`) |
+| `TRAPRAT_MAX_VISITORS` | `512` | ขนาดตารางผู้เข้าชม ring-buffer (`64..16384`) |
 
 ## โครงสร้างโปรเจกต์
 
 - `src/main.nc`: จัดการ HTTP server, rate limit สองชั้น, backpressure และโหมด CLI
-- `src/token_burn.nc`: ตรวจ HMAC cursor, ขนาดหน้า Irwin-Hall, `sequence_num` ต่อเนื่อง และสลับ 3 schema
-- `src/services.nc`: วงจร 12 บริการ, สลับ 3 persona หน้าแรก/ไฟล์ล่อ, `X-Robots-Tag` และแยก HTML/JSON `404`
+- `src/token_burn.nc`: ตรวจ HMAC cursor, `canary_id`, ขนาดหน้า Irwin-Hall, `sequence_num` ต่อเนื่อง และสลับ 3 schema
+- `src/services.nc`: วงจร 12 บริการ, สลับ 3 persona หน้าแรก/ไฟล์ล่อ, ตัวกรอง bogon path, `X-Robots-Tag` และแยก HTML/JSON `404`
 - `src/physics.nc`: ให้คะแนนความผิดปกติ, หน่วงความลึก และตาราง `O(1)` ring-buffer
 - `src/limiter.nc`: token bucket ต่อผู้เข้าชมพร้อมการวนทับแบบ `O(1)` ring-buffer
 - `src/integration.nc`: endpoint มอนิเตอร์ที่ซ่อนไว้, constant-time auth check, ตัวกัน log เต็ม, ตัวส่งออก CEF/webhook และ `init` bundle
 - `src/maze.nc`, `src/logger.nc`, `src/report.nc`, `src/tui.nc`: ระบบ HMAC โฮสต์/โทเคน, JSONL log, รายงาน และหน้าจอ TUI
 - `deploy/`: Nginx WAF, Nginx มาตรฐาน, Caddy, Cloudflare Tunnel, systemd unit และกฎ WAF
 - `scripts/`: `install.sh`, `uninstall.sh`, `e2e_test.py` และ `strict_security_test.py`
+- `SECURITY.md`, `CHANGELOG.md`, `.github/workflows/ci.yml`: นโยบายความปลอดภัย, บันทึกการเปลี่ยนแปลง และ CI
 
 ## การทดสอบ
 
@@ -136,11 +142,11 @@ python3 scripts/e2e_test.py
 python3 scripts/strict_security_test.py
 ```
 
-ผลทดสอบล่าสุดที่ยืนยันบน commit `0f62548`:
+ผลทดสอบล่าสุดที่ยืนยันสำหรับ `v0.2.0`:
 
-- `nc test`: ผ่าน `28/28` (`test_integration`: `5/5`, `test_token_burn`: `4/4`, `test_traprat`: `19/19`)
+- `nc test`: ผ่าน `34/34` (`test_integration`: `5/5`, `test_token_burn`: `10/10`, `test_traprat`: `19/19`)
 - `scripts/e2e_test.py`: ผ่าน `8/8`
-- `scripts/strict_security_test.py`: ผ่าน `8/8` (`16/16` parallel requests, RSS `1012 KB`)
+- `scripts/strict_security_test.py`: ผ่าน `8/8` (`16/16` parallel requests, RSS `1000 KB`)
 - ชุดตรวจเชิงป้องกันแบบเต็ม (`127.0.0.1`): ผ่าน `10/10` (`24/24` parallel requests, RSS `668 KB -> 1528 KB`)
 - Nginx WAF E2E (`nginx 1.22.1`): `nginx -t` ผ่าน, `DELETE /` ถูกตัดด้วย `444` และการหมุน header ปลอมที่ `/v1/dump/*` โดน `429` ที่ขอบ
 - ขนาดไบนารี: `506 KB`
