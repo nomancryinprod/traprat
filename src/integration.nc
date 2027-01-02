@@ -124,16 +124,26 @@ pub fn extract_first_xff_ip(xff: str) -> str
     return str_trim(parts[0])
 }
 
-pub fn derive_stable_visitor_key_raw(xff: str, cid: str, ua: str) -> str
+pub fn derive_stable_visitor_key_with_peer(peer: str, xff: str, cid: str, ua: str) -> str
     uses []
 {
     let ip = extract_first_xff_ip(xff)
     if str_len(ip) > 0 {
         return str_concat("visitor_ip:", ip)
     }
+    let p = str_trim(peer)
+    if str_len(p) > 0 {
+        return str_concat("visitor_peer:", p)
+    }
     let r1 = str_concat(str_trim(cid), "|")
     let r2 = str_concat(r1, str_trim(ua))
     return str_concat("visitor_local:", r2)
+}
+
+pub fn derive_stable_visitor_key_raw(xff: str, cid: str, ua: str) -> str
+    uses []
+{
+    return derive_stable_visitor_key_with_peer("", xff, cid, ua)
 }
 
 // Anti-disk-fill guard for events.jsonl (0 disables cap).
