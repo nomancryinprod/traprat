@@ -359,6 +359,15 @@ pub fn build_fractal_branches_json(secret_key: str, domain: str, cur_svc: str, c
     return json_array_items(items)
 }
 
+pub fn make_canary_id(secret_key: str, node_id: str, page: i64) -> str
+    uses []
+{
+    let brand_tag = str_slice(derive_hex(secret_key, "dump_brand_prefix"), 0, 4)
+    let tag = str_concat("canary:", str_concat(node_id, str_concat(":", i64_to_str(page))))
+    let sig = str_slice(derive_hex(secret_key, tag), 0, 8)
+    return str_concat(brand_tag, str_concat("-cnr-", sig))
+}
+
 pub fn build_endless_dump_page(
     secret_key: str,
     domain: str,
@@ -427,6 +436,7 @@ pub fn build_endless_dump_page(
     root.push(json_field_str("service", svc))
     root.push(json_field_str("host", host))
     root.push(json_field_str("node_id", node_id))
+    root.push(json_field_str("canary_id", make_canary_id(secret_key, node_id, page)))
     root.push(json_field_str("cursor", cursor))
     root.push(json_field_i64("page", page))
     root.push(json_field_raw("has_more", "true"))
