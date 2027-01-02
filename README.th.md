@@ -10,7 +10,7 @@
 
 คอมไพล์เป็นไบนารีขนาด `506 KB` ใช้ RAM ราว `1 MB` (`O(1)` memory) ไม่ต้องใช้ Python runtime ไม่ใช้ FFI ไม่เรียก subprocess และไม่มีการต่อเน็ตออกข้างนอก (`nc.toml` ปิด `Proc`, `Net`, `Net.Http`, `Net.Https` และ `FFI`) การวางหลัง Nginx, Caddy หรือ Cloudflare ใช้เพียงเพื่อทำ TLS และส่งต่อ IP จริงเมื่อขึ้นใช้งานสาธารณะเท่านั้น
 
-🎬 **อยากดูภาพเคลื่อนไหว?** [วิดีโอสาธิตการเผา token](docs/media/traprat_token_burn_demo.mp4) · [หน้าจอ SOC TUI](docs/media/tui_token_burn_live.png) · [ภาพแบ่งจอ](docs/media/dual_split_token_burn.png)
+🖥️ **Modern SOC TUI:** [Overview](#modern-soc-tui) · [Maze Tree](docs/media/tui_maze_tree.png) · [Agents Dossier](docs/media/tui_agents_dossier.png) · [Live Stream](docs/media/tui_live_stream.png)
 
 ตัวอย่างเส้นทางการเจาะของ automated agent ข้ามเขาวงกต 12 บริการที่ตรวจ HMAC วาดจาก `events.jsonl` ด้วยชื่อโฮสต์สมมติ (`+3` หมายถึงมีโฮสต์ย่อยอีก 3 โฮสต์รวมอยู่ที่จุดนั้น):
 
@@ -24,9 +24,45 @@
 python3 scripts/render_maze_graph.py events.jsonl --anonymize --svg maze.svg --png maze.png
 ```
 
-## ตัวอย่างการเผา token และ SOC TUI
+## Modern SOC TUI
 
-![ตัวอย่าง Traprat token-burn](docs/media/traprat_token_burn_preview.gif)
+<p align="center">
+  <img src="docs/media/tui_token_burn_live.png" alt="หน้าจอ Traprat Modern SOC TUI — กราฟ sparkline, ผังเขาวงกต 12 บริการ, region heatmap, เกจ physics และ live event stream" width="100%" />
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <a href="docs/media/tui_maze_tree.png">
+        <img src="docs/media/tui_maze_tree.png" alt="Traprat TUI — ผัง Maze Tree แบบหลายชั้น" width="100%" />
+      </a>
+      <br /><sub><b>Maze Tree</b> · โครงสร้างการเจาะหลายชั้น &amp; เส้นทางลึกสุด</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="docs/media/tui_agents_dossier.png">
+        <img src="docs/media/tui_agents_dossier.png" alt="Traprat TUI — ตาราง Agents และ Dossier รายตัว" width="100%" />
+      </a>
+      <br /><sub><b>Agents Dossier</b> · จัดอันดับ Blocklist &amp; ยอดเผา token</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="docs/media/tui_live_stream.png">
+        <img src="docs/media/tui_live_stream.png" alt="Traprat TUI — Live Event Stream พร้อมช่องค้นหา" width="100%" />
+      </a>
+      <br /><sub><b>Live Stream</b> · ค้นหาสด กรองเหตุการณ์ &amp; กดดูรายละเอียดแถว</sub>
+    </td>
+  </tr>
+</table>
+
+เปิดใช้งานได้ทั้ง Pure Nomancry TUI ในตัว (ไม่ใช้ Python) และ Interactive Textual TUI แบบข้ามแพลตฟอร์ม (4 แท็บ: Overview, Maze Tree, Agents Dossier, Stream ค้นหาสด พร้อม Honeytoken Trace และส่งออกกราฟ):
+
+```bash
+# Pure Nomancry TUI ในไบนารี (รีเฟรชทุก 200ms)
+TRAPRAT_MODE=tui ./traprat
+
+# Interactive Textual SOC TUI (อ่าน log จริง หรือลองเปิดโหมดจำลองทันที)
+python3 scripts/traprat_tui.py --events events.jsonl
+python3 scripts/traprat_tui.py --demo
+```
 
 ## จุดเด่น
 
@@ -154,7 +190,7 @@ python3 scripts/render_maze_graph.py events.jsonl --agent "AutoRecon" --anonymiz
 - `src/integration.nc`: endpoint มอนิเตอร์ที่ซ่อนไว้, constant-time auth check, ตัวกัน log เต็ม, ตัวส่งออก CEF/webhook และ `init` bundle
 - `src/maze.nc`, `src/logger.nc`, `src/report.nc`, `src/tui.nc`: ระบบ HMAC โฮสต์/โทเคน, JSONL log, รายงาน และหน้าจอ TUI
 - `deploy/`: Nginx WAF, Nginx มาตรฐาน, Caddy, Cloudflare Tunnel, systemd unit และกฎ WAF
-- `scripts/`: `render_maze_graph.py`, `install.sh`, `uninstall.sh`, `e2e_test.py` และ `strict_security_test.py`
+- `scripts/`: `traprat_tui.py`, `render_maze_graph.py`, `install.sh`, `uninstall.sh`, `e2e_test.py` และ `strict_security_test.py`
 - `SECURITY.md`, `CHANGELOG.md`, `.github/workflows/ci.yml`: นโยบายความปลอดภัย, บันทึกการเปลี่ยนแปลง และ CI
 
 ## การทดสอบ

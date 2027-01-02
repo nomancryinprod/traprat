@@ -10,7 +10,7 @@
 
 Compiles to a `506 KB` native binary using `~1 MB` RSS (`O(1)` memory) — with no Python runtime, no FFI, no subprocess calls, and no outgoing connections (`Proc`, `Net`, `Net.Http`, `Net.Https`, and `FFI` denied in `nc.toml`). Nginx, Caddy, or Cloudflare is only needed for TLS and real client IP pinning on public deployments.
 
-🎬 **Prefer to watch?** [Token-burn demo video](docs/media/traprat_token_burn_demo.mp4) · [Live SOC TUI](docs/media/tui_token_burn_live.png) · [Dual split view](docs/media/dual_split_token_burn.png)
+🖥️ **Live SOC TUI:** [Overview](#modern-soc-tui) · [Maze Tree](docs/media/tui_maze_tree.png) · [Agents Dossier](docs/media/tui_agents_dossier.png) · [Live Stream](docs/media/tui_live_stream.png)
 
 An automated agent finding its way through the 12-service HMAC maze, drawn from `events.jsonl` with invented hostnames (`+3` stands for three more hosts collapsed at that node):
 
@@ -24,9 +24,45 @@ Render your own live `events.jsonl` into a shareable SVG/PNG traversal map (doma
 python3 scripts/render_maze_graph.py events.jsonl --anonymize --svg maze.svg --png maze.png
 ```
 
-## Live token-burn & SOC TUI
+## Modern SOC TUI
 
-![Traprat token-burn demo](docs/media/traprat_token_burn_preview.gif)
+<p align="center">
+  <img src="docs/media/tui_token_burn_live.png" alt="Traprat Modern SOC TUI Overview — live traffic sparkline, 12-service maze topology, 8-region heatmap, physics gauges, top threat agents, and live event stream" width="100%" />
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <a href="docs/media/tui_maze_tree.png">
+        <img src="docs/media/tui_maze_tree.png" alt="Traprat TUI — Live Multi-Hop Maze Tree" width="100%" />
+      </a>
+      <br /><sub><b>Maze Tree</b> · Multi-hop discovery &amp; deepest trail</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="docs/media/tui_agents_dossier.png">
+        <img src="docs/media/tui_agents_dossier.png" alt="Traprat TUI — Agents and Threat-Intel Dossier" width="100%" />
+      </a>
+      <br /><sub><b>Agents Dossier</b> · Blocklist verdicts &amp; token drain</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="docs/media/tui_live_stream.png">
+        <img src="docs/media/tui_live_stream.png" alt="Traprat TUI — Searchable Live Event Stream" width="100%" />
+      </a>
+      <br /><sub><b>Live Stream</b> · Instant search, filters &amp; row inspector</sub>
+    </td>
+  </tr>
+</table>
+
+Launch the built-in zero-dependency Pure Nomancry TUI or the cross-platform interactive Textual TUI (4 tabs: Overview, Maze Tree, Agents Dossier, Searchable Stream + Honeytoken Trace & Graph Export):
+
+```bash
+# Pure Nomancry TUI (zero Python, 200ms refresh)
+TRAPRAT_MODE=tui ./traprat
+
+# Interactive Textual SOC TUI (live log or instant simulated demo)
+python3 scripts/traprat_tui.py --events events.jsonl
+python3 scripts/traprat_tui.py --demo
+```
 
 ## Highlights
 
@@ -154,7 +190,7 @@ python3 scripts/render_maze_graph.py events.jsonl --agent "AutoRecon" --anonymiz
 - `src/integration.nc`: Hidden admin endpoints, constant-time auth check, log cap helper, CEF/webhook exporter, `init` bundle
 - `src/maze.nc`, `src/logger.nc`, `src/report.nc`, `src/tui.nc`: Host/token HMAC logic, JSONL logging, reporting, terminal UI
 - `deploy/`: Nginx WAF, standard Nginx, Caddy, Cloudflare Tunnel, systemd unit, WAF rules
-- `scripts/`: `render_maze_graph.py`, `install.sh`, `uninstall.sh`, `e2e_test.py`, `strict_security_test.py`
+- `scripts/`: `traprat_tui.py`, `render_maze_graph.py`, `install.sh`, `uninstall.sh`, `e2e_test.py`, `strict_security_test.py`
 - `SECURITY.md`, `CHANGELOG.md`, `.github/workflows/ci.yml`: Security policy, release notes, and CI checks
 
 ## Testing
