@@ -186,3 +186,49 @@ fn test_metrics_track_global_shed_and_bogon_counters()
     assert(str_contains(sum, "\"global_shed_total\":2"))
     assert(str_contains(sum, "\"bogon_total\":1"))
 }
+
+@test
+fn test_pow_leading_zero_bits_and_verification()
+    uses []
+{
+    assert(count_leading_zero_bits_hex("00ff") == 8)
+    assert(count_leading_zero_bits_hex("01ff") == 7)
+    assert(count_leading_zero_bits_hex("03ff") == 6)
+    assert(count_leading_zero_bits_hex("07ff") == 5)
+    assert(count_leading_zero_bits_hex("0fff") == 4)
+    assert(count_leading_zero_bits_hex("8fff") == 0)
+
+    assert(verify_pow_nonce("abc", "", 0))
+    assert(!verify_pow_nonce("abc", "", 4))
+    let ch = pow_challenge_for("sec-1", "v-1", "/v1/dump/p0001-aa")
+    let mut found = false
+    let mut i: i64 = 0
+    while i < 200 {
+        if verify_pow_nonce(ch, i64_to_str(i), 4) {
+            found = true
+            i = 200
+        } else {
+            i = i + 1
+        }
+    }
+    assert(found)
+}
+
+@test
+fn test_pow_challenge_deterministic_and_scoped()
+    uses []
+{
+    let c1 = pow_challenge_for("sec-1", "v-1", "/v1/dump/p0001-aa")
+    let c1_rep = pow_challenge_for("sec-1", "v-1", "/v1/dump/p0001-aa")
+    let c_other_v = pow_challenge_for("sec-1", "v-2", "/v1/dump/p0001-aa")
+    let c_other_p = pow_challenge_for("sec-1", "v-1", "/v1/dump/p0002-bb")
+    assert(str_eq(c1, c1_rep))
+    assert(str_len(c1) == 16)
+    assert(!str_eq(c1, c_other_v))
+    assert(!str_eq(c1, c_other_p))
+
+    let resp = pow_required_response(c1, 16)
+    assert(resp.status == 428)
+    assert(str_contains(resp.body, "\"error\":\"pow_required\""))
+    assert(str_contains(resp.body, c1))
+}
