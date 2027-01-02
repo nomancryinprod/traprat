@@ -134,3 +134,19 @@ fn test_visitor_key_ignores_spoofed_headers_when_xff_present()
     let l2 = derive_stable_visitor_key_raw("", "c2", "ua1")
     assert(!str_eq(l1, l2))
 }
+
+@test
+fn test_visitor_key_prefers_kernel_peer_addr_when_xff_absent()
+    uses []
+{
+    let p1 = derive_stable_visitor_key_with_peer("198.51.100.7", "", "spoof-1", "SharedUA/1.0")
+    let p2 = derive_stable_visitor_key_with_peer("198.51.100.7", "", "spoof-2", "OtherUA/2.0")
+    let p3 = derive_stable_visitor_key_with_peer("198.51.100.8", "", "spoof-1", "SharedUA/1.0")
+    assert(str_eq(p1, p2))
+    assert(!str_eq(p1, p3))
+    assert(str_starts_with(p1, "visitor_peer:"))
+
+    // Proxy-verified XFF still takes precedence when trusted & present
+    let x1 = derive_stable_visitor_key_with_peer("127.0.0.1", "203.0.113.42", "", "Bot/1.0")
+    assert(str_eq(x1, "visitor_ip:203.0.113.42"))
+}
