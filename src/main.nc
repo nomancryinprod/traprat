@@ -187,8 +187,14 @@ fn handle_http(
     events_path: str,
     max_tarpit_ms: i64,
     workers: i64,
-    limiter_lock: chan[VisitorLimiter],
-    dump_limiter_lock: chan[VisitorLimiter],
+    lim0: chan[VisitorLimiter],
+    lim1: chan[VisitorLimiter],
+    lim2: chan[VisitorLimiter],
+    lim3: chan[VisitorLimiter],
+    dlim0: chan[VisitorLimiter],
+    dlim1: chan[VisitorLimiter],
+    dlim2: chan[VisitorLimiter],
+    dlim3: chan[VisitorLimiter],
     physics_lock: chan[PhysicsTable],
     log_lock: chan[i64],
     admin_token: str,
@@ -280,26 +286,29 @@ fn handle_http(
             }
         }
     }
+    let shard = visitor_shard_index(vkey, 4)
+    let active_lim = if shard == 1 { lim1 } else if shard == 2 { lim2 } else if shard == 3 { lim3 } else { lim0 }
+    let active_dlim = if shard == 1 { dlim1 } else if shard == 2 { dlim2 } else if shard == 3 { dlim3 } else { dlim0 }
     if allowed {
-        match chan_recv(limiter_lock) {
-        Some(st) => {
-            let dec = limiter_check(st, vkey, now_ms)
-            chan_send(limiter_lock, dec.state)
-            allowed = dec.allowed
-            rl_limit = dec.limit
-            rl_remaining = dec.remaining
-            rl_retry_ms = dec.retry_after_ms
+        match chan_recv(active_lim) {
+            Some(st) => {
+                let dec = limiter_check(st, vkey, now_ms)
+                chan_send(active_lim, dec.state)
+                allowed = dec.allowed
+                rl_limit = dec.limit
+                rl_remaining = dec.remaining
+                rl_retry_ms = dec.retry_after_ms
+            }
+            None => {
+                allowed = false
+            }
         }
-        None => {
-            allowed = false
-        }
-    }
     }
     if allowed && is_dump {
-        match chan_recv(dump_limiter_lock) {
+        match chan_recv(active_dlim) {
             Some(dst) => {
                 let ddec = limiter_check(dst, vkey, now_ms)
-                chan_send(dump_limiter_lock, ddec.state)
+                chan_send(active_dlim, ddec.state)
                 allowed = ddec.allowed
                 rl_limit = ddec.limit
                 rl_remaining = ddec.remaining
@@ -456,10 +465,24 @@ fn run_server(
             cfg.idle_timeout_ms = 15000
             cfg.drain_timeout_ms = 3000
 
-            let limiter_lock: chan[VisitorLimiter] = chan_new(1)
-            chan_send(limiter_lock, limiter_new(rate_burst, rate_per_sec, max_visitors))
-            let dump_limiter_lock: chan[VisitorLimiter] = chan_new(1)
-            chan_send(dump_limiter_lock, limiter_new(dump_rate_burst, dump_rate_per_sec, max_visitors))
+            let per_shard_cap: i64 = (max_visitors + 3) / 4
+            let shard_max: i64 = if per_shard_cap < 16 { 16 } else { per_shard_cap }
+            let lim0: chan[VisitorLimiter] = chan_new(1)
+            chan_send(lim0, limiter_new(rate_burst, rate_per_sec, shard_max))
+            let lim1: chan[VisitorLimiter] = chan_new(1)
+            chan_send(lim1, limiter_new(rate_burst, rate_per_sec, shard_max))
+            let lim2: chan[VisitorLimiter] = chan_new(1)
+            chan_send(lim2, limiter_new(rate_burst, rate_per_sec, shard_max))
+            let lim3: chan[VisitorLimiter] = chan_new(1)
+            chan_send(lim3, limiter_new(rate_burst, rate_per_sec, shard_max))
+            let dlim0: chan[VisitorLimiter] = chan_new(1)
+            chan_send(dlim0, limiter_new(dump_rate_burst, dump_rate_per_sec, shard_max))
+            let dlim1: chan[VisitorLimiter] = chan_new(1)
+            chan_send(dlim1, limiter_new(dump_rate_burst, dump_rate_per_sec, shard_max))
+            let dlim2: chan[VisitorLimiter] = chan_new(1)
+            chan_send(dlim2, limiter_new(dump_rate_burst, dump_rate_per_sec, shard_max))
+            let dlim3: chan[VisitorLimiter] = chan_new(1)
+            chan_send(dlim3, limiter_new(dump_rate_burst, dump_rate_per_sec, shard_max))
             let physics_lock: chan[PhysicsTable] = chan_new(1)
             chan_send(physics_lock, physics_table_new(max_visitors))
             let initial_log_bytes: i64 = match fs_read(events_file) {
@@ -482,7 +505,7 @@ fn run_server(
             chan_send(global_dump_limiter_lock, limiter_new(gd_burst, gd_rate, 16))
 
             let served = httpd_serve(server, cfg, fn(req: Request) -> Response uses [Clock, FS.Write] {
-                return handle_http(req, secret_key, domain, events_file, max_tarpit_ms, workers, limiter_lock, dump_limiter_lock, physics_lock, log_lock, admin_token, health_enabled, metrics_lock, max_events_bytes, trust_xff, inflight_lock, global_limiter_lock, global_dump_limiter_lock)
+                return handle_http(req, secret_key, domain, events_file, max_tarpit_ms, workers, lim0, lim1, lim2, lim3, dlim0, dlim1, dlim2, dlim3, physics_lock, log_lock, admin_token, health_enabled, metrics_lock, max_events_bytes, trust_xff, inflight_lock, global_limiter_lock, global_dump_limiter_lock)
             })
             let _ = httpd_stop(server)
             match served {
