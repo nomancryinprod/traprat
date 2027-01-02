@@ -1,21 +1,37 @@
 <p align="center">
-  <img src="docs/media/traprat_logo_y2k.jpg" alt="TRAPRAT" width="680" />
+  <img src="docs/media/traprat_hero_banner.png" alt="Traprat — An endless token-burn honeypot maze for AI attack agents" width="100%" />
 </p>
 
 # Traprat
 
 **English** | [ภาษาไทย](README.th.md)
 
-Traprat is a defensive token-burn honeypot maze written in pure Nomancry (`nc`). It runs with no Python, no FFI, and no subprocess calls, compiles to a `506 KB` binary, and keeps memory usage near `1 MB` RSS while leading automated scanners through 12 HMAC-verified decoy services and endless `/v1/dump/<cursor>` pagination.
+**An endless token-burn honeypot maze for AI attack agents.** Technically it is a deterministic, low-interaction honeynet and viscous tarpit written 100% in pure Nomancry (`nc`): there is no shell, no database, and no real system behind it, and it wastes an automated visitor's time and context tokens by always giving it one more credential and one more page to follow. It plays the internal network of an invented cold-chain freight company (*Kestrel Freight*). Every service leaks a little: an HMAC-verified host across 12 enterprise decoy services (`19,008` verified hosts), a low-privilege honeytoken, a handover hint, and endless `/v1/dump/<cursor>` pagination. Each leak works and opens one more service, without end.
+
+Compiles to a `506 KB` native binary using `~1 MB` RSS (`O(1)` memory) — with no Python runtime, no FFI, no subprocess calls, and no outgoing connections (`Proc`, `Net`, `Net.Http`, `Net.Https`, and `FFI` denied in `nc.toml`). Nginx, Caddy, or Cloudflare is only needed for TLS and real client IP pinning on public deployments.
+
+🎬 **Prefer to watch?** [Token-burn demo video](docs/media/traprat_token_burn_demo.mp4) · [Live SOC TUI](docs/media/tui_token_burn_live.png) · [Dual split view](docs/media/dual_split_token_burn.png)
+
+An automated agent finding its way through the 12-service HMAC maze, drawn from `events.jsonl` with invented hostnames (`+3` stands for three more hosts collapsed at that node):
+
+<p align="center">
+  <img src="docs/media/traprat_maze_graph.png" alt="Traprat traversal graph rendered from events.jsonl showing blue leaked-token hops and red deepest path" width="100%" />
+</p>
+
+Render your own live `events.jsonl` into a shareable SVG/PNG traversal map (domain anonymization supported via `--anonymize`; SVG export uses Python 3 standard library only):
+
+```bash
+python3 scripts/render_maze_graph.py events.jsonl --anonymize --svg maze.svg --png maze.png
+```
+
+## Live token-burn & SOC TUI
 
 ![Traprat token-burn demo](docs/media/traprat_token_burn_preview.gif)
-
-Full video: [`docs/media/traprat_token_burn_demo.mp4`](docs/media/traprat_token_burn_demo.mp4) | Split view: [`docs/media/dual_split_token_burn.png`](docs/media/dual_split_token_burn.png) | TUI: [`docs/media/tui_token_burn_live.png`](docs/media/tui_token_burn_live.png)
 
 ## Highlights
 
 - **Pure `nc` sandbox:** `nc.toml` allows `IO`, `Env`, `Clock`, `FS.Read`, `FS.Write`, `Crypto.Rng`, `Net.Listen`, and `Deception.Tarpit`. It denies `Proc`, `Net`, `Net.Http`, `Net.Https`, and `FFI`.
-- **Constant-memory maze:** Generates 12 decoy services and endless cursor pagination deterministically from `traprat.secret` without a database. Both rate-limit and physics tables use `O(1)` ring-buffer eviction (`512` slots).
+- **Constant-memory fractal maze:** Generates `19,008` HMAC-verified hosts across 12 decoy services (`1,584` hosts/service via coprime modular permutation) and endless cursor pagination deterministically from `traprat.secret` without a database. Both rate-limit and physics tables use `O(1)` ring-buffer eviction (`512` slots).
 - **Tamper-resistant pagination and attribution:** Validates `/v1/dump/<cursor>` HMAC tags in constant time (`404` on forged cursors). Embeds a deterministic secret-derived `canary_id` (`<brand>-cnr-<8hex>`) on every dump page for leak attribution. Uses an Irwin-Hall (`n=3`) distribution for page sizes (`12..34` records) and continuous `sequence_num` offsets.
 - **Per-deployment rotation:** Switches between 3 landing/decoy personas and 3 JSON dump schemas (`records`, `entries`, `items`) derived from `traprat.secret`.
 - **Dual-tier rate limiting and backpressure:** Separates general traffic (`30` burst, `10/s`) from `/v1/dump/*` (`8` burst, `2/s`). Applies a depth-aware viscous delay bounded by Little's Law and sheds delay to `0 ms` when `>= 75%` of workers are busy.
@@ -25,7 +41,7 @@ Full video: [`docs/media/traprat_token_burn_demo.mp4`](docs/media/traprat_token_
 
 - Nomancry compiler (`nc 4.4.0` or compatible) to build from source
 - Nginx, Caddy, or Cloudflare in front of Traprat for TLS and real client IP pinning (recommended for public deployments)
-- Python 3 (optional, only for running `scripts/e2e_test.py` and `scripts/strict_security_test.py`)
+- Python 3 (optional — only for `scripts/render_maze_graph.py`, `scripts/e2e_test.py`, and `scripts/strict_security_test.py`)
 
 ## Quick start
 
@@ -60,7 +76,7 @@ Ready-to-use configs live in `deploy/`:
 - `deploy/k8s.yaml`: Hardened non-root, read-only rootfs Kubernetes manifest.
 - `deploy/nginx.conf`, `deploy/Caddyfile`, `deploy/cloudflared.yml`, `deploy/traprat.service`, and `docker-compose.yml`: Standard deployment templates.
 
-## Monitoring and CLI modes
+## Monitoring, visualization, and CLI modes
 
 Integration endpoints return `404` until enabled or authorized:
 
@@ -79,6 +95,16 @@ TRAPRAT_MODE=export TRAPRAT_EXPORT_FORMAT=webhook TRAPRAT_MIN_SUSPICION=70 ./tra
   | while read -r payload; do
       curl -sf -H "Content-Type: application/json" -d "$payload" "$WEBHOOK_URL"
     done
+```
+
+Visualize any `events.jsonl` traversal tree (or preview a synthetic run with `--demo`):
+
+```bash
+# Standalone SVG (zero external dependencies)
+python3 scripts/render_maze_graph.py events.jsonl --anonymize --svg maze.svg
+
+# High-DPI PNG + SVG filtered to a single user-agent
+python3 scripts/render_maze_graph.py events.jsonl --agent "AutoRecon" --anonymize --svg maze.svg --png maze.png
 ```
 
 ### Modes (`TRAPRAT_MODE`)
@@ -128,7 +154,7 @@ TRAPRAT_MODE=export TRAPRAT_EXPORT_FORMAT=webhook TRAPRAT_MIN_SUSPICION=70 ./tra
 - `src/integration.nc`: Hidden admin endpoints, constant-time auth check, log cap helper, CEF/webhook exporter, `init` bundle
 - `src/maze.nc`, `src/logger.nc`, `src/report.nc`, `src/tui.nc`: Host/token HMAC logic, JSONL logging, reporting, terminal UI
 - `deploy/`: Nginx WAF, standard Nginx, Caddy, Cloudflare Tunnel, systemd unit, WAF rules
-- `scripts/`: `install.sh`, `uninstall.sh`, `e2e_test.py`, `strict_security_test.py`
+- `scripts/`: `render_maze_graph.py`, `install.sh`, `uninstall.sh`, `e2e_test.py`, `strict_security_test.py`
 - `SECURITY.md`, `CHANGELOG.md`, `.github/workflows/ci.yml`: Security policy, release notes, and CI checks
 
 ## Testing

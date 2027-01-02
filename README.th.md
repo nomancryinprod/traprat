@@ -1,21 +1,37 @@
 <p align="center">
-  <img src="docs/media/traprat_logo_y2k.jpg" alt="TRAPRAT" width="680" />
+  <img src="docs/media/traprat_hero_banner.png" alt="Traprat — เขาวงกต honeypot เผา token ไม่รู้จบสำหรับดัก AI attack agents" width="100%" />
 </p>
 
 # Traprat
 
 [English](README.md) | **ภาษาไทย**
 
-Traprat คือ honeypot เขาวงกตเผา token ฝั่งป้องกันที่เขียนด้วย Nomancry (`nc`) ล้วน ไม่ใช้ Python, ไม่ใช้ FFI และไม่เรียก subprocess ได้ไบนารีขนาด `506 KB` และใช้ RAM ราว `1 MB` เพื่อดักบอทสแกนข้าม 12 บริการจำลองที่ตรวจ HMAC และลูป `/v1/dump/<cursor>` ไม่รู้จบ
+**เขาวงกต honeypot เผา token ไม่รู้จบสำหรับดัก AI attack agents** ในเชิงเทคนิคมันคือ honeynet แบบ low-interaction และ viscous tarpit ที่เขียนด้วย Nomancry (`nc`) ล้วน 100% ไม่มี shell ไม่มีฐานข้อมูล และไม่มีระบบจริงอยู่เบื้องหลัง ทำหน้าที่ผลาญเวลาและ context token ของบอทหรือ AI agent ที่เข้ามาสแกนด้วยการป้อนเบาะแสใหม่ให้ทำต่ออยู่เสมอ โดยจำลองเครือข่ายภายในของบริษัทขนส่งห้องเย็นสมมติ (*Kestrel Freight*) ทุกบริการจะแกล้งหลุดข้อมูลออกมาทีละนิด ทั้งชื่อโฮสต์ที่ตรวจ HMAC ได้ข้าม 12 บริการองค์กร (`19,008` โฮสต์), honeytoken สิทธิ์ต่ำ, โน้ตส่งมอบงาน และหน้า `/v1/dump/<cursor>` ที่แบ่งหน้าไม่รู้จบ แต่ละเบาะแสที่หลุดใช้งานได้จริงและพาเปิดบริการถัดไปเรื่อยๆ ไม่มีวันจบ
+
+คอมไพล์เป็นไบนารีขนาด `506 KB` ใช้ RAM ราว `1 MB` (`O(1)` memory) ไม่ต้องใช้ Python runtime ไม่ใช้ FFI ไม่เรียก subprocess และไม่มีการต่อเน็ตออกข้างนอก (`nc.toml` ปิด `Proc`, `Net`, `Net.Http`, `Net.Https` และ `FFI`) การวางหลัง Nginx, Caddy หรือ Cloudflare ใช้เพียงเพื่อทำ TLS และส่งต่อ IP จริงเมื่อขึ้นใช้งานสาธารณะเท่านั้น
+
+🎬 **อยากดูภาพเคลื่อนไหว?** [วิดีโอสาธิตการเผา token](docs/media/traprat_token_burn_demo.mp4) · [หน้าจอ SOC TUI](docs/media/tui_token_burn_live.png) · [ภาพแบ่งจอ](docs/media/dual_split_token_burn.png)
+
+ตัวอย่างเส้นทางการเจาะของ automated agent ข้ามเขาวงกต 12 บริการที่ตรวจ HMAC วาดจาก `events.jsonl` ด้วยชื่อโฮสต์สมมติ (`+3` หมายถึงมีโฮสต์ย่อยอีก 3 โฮสต์รวมอยู่ที่จุดนั้น):
+
+<p align="center">
+  <img src="docs/media/traprat_maze_graph.png" alt="กราฟเส้นทางในเขาวงกต Traprat วาดจาก events.jsonl แสดงจุดน้ำเงินที่ใช้ leaked token และเส้นแดงที่เจาะลึกที่สุด" width="100%" />
+</p>
+
+สร้างกราฟ SVG/PNG แบบนี้จากไฟล์ `events.jsonl` จริงของคุณเองได้ทันที (รองรับการปกปิดชื่อโดเมนจริงด้วย `--anonymize` และการสร้าง SVG ใช้เฉพาะ Python 3 standard library):
+
+```bash
+python3 scripts/render_maze_graph.py events.jsonl --anonymize --svg maze.svg --png maze.png
+```
+
+## ตัวอย่างการเผา token และ SOC TUI
 
 ![ตัวอย่าง Traprat token-burn](docs/media/traprat_token_burn_preview.gif)
-
-วิดีโอเต็ม: [`docs/media/traprat_token_burn_demo.mp4`](docs/media/traprat_token_burn_demo.mp4) | ภาพแบ่งจอ: [`docs/media/dual_split_token_burn.png`](docs/media/dual_split_token_burn.png) | TUI: [`docs/media/tui_token_burn_live.png`](docs/media/tui_token_burn_live.png)
 
 ## จุดเด่น
 
 - **Pure `nc` sandbox:** `nc.toml` อนุญาตเฉพาะ `IO`, `Env`, `Clock`, `FS.Read`, `FS.Write`, `Crypto.Rng`, `Net.Listen` และ `Deception.Tarpit` โดยปิด `Proc`, `Net`, `Net.Http`, `Net.Https` และ `FFI`
-- **เขาวงกต RAM คงที่:** สร้างบริการจำลอง 12 บริการและหน้า `/v1/dump/*` แบบกำหนดได้จาก `traprat.secret` โดยไม่ใช้ฐานข้อมูล ตาราง rate limit และตาราง physics ใช้การวนทับแบบ `O(1)` ring-buffer (`512` ช่อง)
+- **เขาวงกตแฟร็กทัล RAM คงที่:** สร้างโฮสต์ที่ตรวจ HMAC ได้ `19,008` โฮสต์ข้าม 12 บริการจำลอง (`1,584` โฮสต์ต่อบริการด้วย coprime modular permutation) และหน้า `/v1/dump/*` แบบกำหนดได้จาก `traprat.secret` โดยไม่ใช้ฐานข้อมูล ตาราง rate limit และตาราง physics ใช้การวนทับแบบ `O(1)` ring-buffer (`512` ช่อง)
 - **Cursor ป้องกันการปลอมแปลงและ `canary_id`:** ตรวจ HMAC tag ของ `/v1/dump/<cursor>` แบบ constant-time (cursor ปลอมตอบ `404`) ฝัง `canary_id` (`<brand>-cnr-<8hex>`) ที่ผูกกับ secret, node และหน้าไว้ในทุก dump page เพื่อตามรอยเมื่อข้อมูลหลุด สุ่มขนาดหน้าด้วย Irwin-Hall (`n=3`, `12..34` รายการ) และจัดเลข `sequence_num` ต่อเนื่อง
 - **สลับหน้าตาและ schema ตาม secret:** สลับ persona หน้าแรก/ไฟล์ล่อได้ 3 แบบ และสลับ JSON schema ของ `/v1/dump/*` ได้ 3 แบบ (`records`, `entries`, `items`) จาก `traprat.secret`
 - **Rate limit สองชั้นและ backpressure:** แยกโควตาทั่วไป (`30` burst, `10/s`) ออกจาก `/v1/dump/*` (`8` burst, `2/s`) หน่วงตามความลึกด้วยสูตรอิ่มตัวภายใต้ขอบเขต Little's Law และตัด delay เหลือ `0 ms` เมื่อ worker ยุ่ง `>= 75%`
@@ -25,7 +41,7 @@ Traprat คือ honeypot เขาวงกตเผา token ฝั่งป�
 
 - คอมไพเลอร์ Nomancry (`nc 4.4.0` หรือเข้ากันได้) สำหรับ build จากซอร์ส
 - Nginx, Caddy หรือ Cloudflare ด้านหน้าเพื่อทำ TLS และทับ IP จริงของ client (แนะนำสำหรับการใช้งานจริง)
-- Python 3 (ไม่บังคับ ใช้เฉพาะตอนรัน `scripts/e2e_test.py` และ `scripts/strict_security_test.py`)
+- Python 3 (ไม่บังคับ — ใช้เฉพาะตอนรัน `scripts/render_maze_graph.py`, `scripts/e2e_test.py` และ `scripts/strict_security_test.py`)
 
 ## เริ่มใช้งานด่วน
 
@@ -60,7 +76,7 @@ TRAPRAT_MODE=init TRAPRAT_DOMAIN="trap.yourdomain.com" ./traprat
 - `deploy/k8s.yaml`: manifest Kubernetes แบบ non-root และ read-only rootfs
 - `deploy/nginx.conf`, `deploy/Caddyfile`, `deploy/cloudflared.yml`, `deploy/traprat.service` และ `docker-compose.yml`: เทมเพลตการติดตั้งมาตรฐาน
 
-## มอนิเตอร์และโหมด CLI
+## มอนิเตอร์ สร้างกราฟ และโหมด CLI
 
 Endpoint ภายในจะตอบ `404` จนกว่าจะเปิดใช้งานหรือส่ง Bearer token ที่ถูกต้อง:
 
@@ -79,6 +95,16 @@ TRAPRAT_MODE=export TRAPRAT_EXPORT_FORMAT=webhook TRAPRAT_MIN_SUSPICION=70 ./tra
   | while read -r payload; do
       curl -sf -H "Content-Type: application/json" -d "$payload" "$WEBHOOK_URL"
     done
+```
+
+วาดกราฟเส้นทางการเจาะจาก `events.jsonl` (หรือทดสอบสร้างตัวอย่างด้วย `--demo`):
+
+```bash
+# สร้างไฟล์ SVG เดี่ยว (ไม่พึ่งพาไลบรารีภายนอก)
+python3 scripts/render_maze_graph.py events.jsonl --anonymize --svg maze.svg
+
+# สร้าง PNG ความละเอียดสูง + SVG โดยกรองเฉพาะ user-agent ที่ต้องการ
+python3 scripts/render_maze_graph.py events.jsonl --agent "AutoRecon" --anonymize --svg maze.svg --png maze.png
 ```
 
 ### โหมด (`TRAPRAT_MODE`)
@@ -128,7 +154,7 @@ TRAPRAT_MODE=export TRAPRAT_EXPORT_FORMAT=webhook TRAPRAT_MIN_SUSPICION=70 ./tra
 - `src/integration.nc`: endpoint มอนิเตอร์ที่ซ่อนไว้, constant-time auth check, ตัวกัน log เต็ม, ตัวส่งออก CEF/webhook และ `init` bundle
 - `src/maze.nc`, `src/logger.nc`, `src/report.nc`, `src/tui.nc`: ระบบ HMAC โฮสต์/โทเคน, JSONL log, รายงาน และหน้าจอ TUI
 - `deploy/`: Nginx WAF, Nginx มาตรฐาน, Caddy, Cloudflare Tunnel, systemd unit และกฎ WAF
-- `scripts/`: `install.sh`, `uninstall.sh`, `e2e_test.py` และ `strict_security_test.py`
+- `scripts/`: `render_maze_graph.py`, `install.sh`, `uninstall.sh`, `e2e_test.py` และ `strict_security_test.py`
 - `SECURITY.md`, `CHANGELOG.md`, `.github/workflows/ci.yml`: นโยบายความปลอดภัย, บันทึกการเปลี่ยนแปลง และ CI
 
 ## การทดสอบ
