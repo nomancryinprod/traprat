@@ -124,3 +124,29 @@ pub fn limiter_check(state: VisitorLimiter, visitor_key: str, now_ms: i64) -> Li
         retry_after_ms: res.retry_after_ms,
     }
 }
+
+pub fn visitor_shard_index(vkey: str, num_shards: i64) -> i64
+    uses []
+{
+    if num_shards <= 1 || str_len(vkey) == 0 {
+        return 0
+    }
+    let ch = str_slice(vkey, 0, 1)
+    let v = if str_eq(ch, "1") { 1 }
+        else if str_eq(ch, "2") { 2 }
+        else if str_eq(ch, "3") { 3 }
+        else if str_eq(ch, "4") { 4 }
+        else if str_eq(ch, "5") { 5 }
+        else if str_eq(ch, "6") { 6 }
+        else if str_eq(ch, "7") { 7 }
+        else if str_eq(ch, "8") { 8 }
+        else if str_eq(ch, "9") { 9 }
+        else if str_eq(ch, "a") || str_eq(ch, "A") { 10 }
+        else if str_eq(ch, "b") || str_eq(ch, "B") { 11 }
+        else if str_eq(ch, "c") || str_eq(ch, "C") { 12 }
+        else if str_eq(ch, "d") || str_eq(ch, "D") { 13 }
+        else if str_eq(ch, "e") || str_eq(ch, "E") { 14 }
+        else if str_eq(ch, "f") || str_eq(ch, "F") { 15 }
+        else { 0 }
+    return v % num_shards
+}
